@@ -22,4 +22,4 @@ pstack は Lauren Tan の作業スタイルを Cursor プラグインとして�
 
 Devices では、選択と表示を SwiftUI が扱い、端末の照合と個別の操作結果を Rust Core が扱う。エージェントの端末確保は Swift が担当する。この境界を踏まえ、各工程が実際の入口、状態の所有元、結果の観測先を指すようにした。 [端末グループの構成](architecture.md)
 
-一つの長いスキルにまとめる案では、すでに課題が分かっているときも全工程を読む必要がある。pstack のように入口と工程を分ければ、既存の試作の検証や案の比較から始められる。Devices Design は入口と五つの工程を同梱し、設計が固まった後は既存の開発手順と検証手順に引き継ぐ。工程間の参照はプラグイン内で完結する。Codex のローカルマーケットプレイスを配布の入口にした。 [設計の入口と工程](../plugins/devices-design/skills/design/SKILL.md) · [Devices の開発スキル](../.agents/skills/devices-mode/SKILL.md) · [Codex のローカルプラグイン仕様](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually)
+一つの長いスキルにまとめる案では、すでに課題が分かっているときも全工程を読む必要がある。pstack のように入口と工程を分ければ、既存の試作の検証や案の比較から始められる。Devices Design は入口と五つの工程を同梱し、設計が固まった後は既存の開発手順と検証手順に引き継ぐ。工程間の参照はプラグイン内で完結する。Codex のローカルマーケットプレイスを配布の入口にした。 [設計の入口と工程](../plugins/devices-design/skills/design/SKILL.md) · [Codex のローカルプラグイン仕様](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually)
