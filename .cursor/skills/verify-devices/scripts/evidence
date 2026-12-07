@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../../../.."
+
+command=${1:-}
+case "$command" in
+    doctor|screenshot) ;;
+    *) printf '%s\n' 'Usage: evidence doctor | evidence screenshot /absolute/path.png' >&2; exit 2 ;;
+esac
+
+bundle="$PWD/.build/Devices.app"
+codesign --verify "$bundle"
+window="$(/usr/bin/xcrun swift .cursor/skills/verify-devices/scripts/window.swift "$bundle")"
+read -r window_id process_id width height <<DATA
+$window
+DATA
+if [ "$command" = doctor ]; then
+    printf 'Devices.app PID %s, window %s, %s × %s pt\n' "$process_id" "$window_id" "$width" "$height"
+    exit
+fi
+
+case "${2:-}" in
+    /*.png) ;;
+    *) printf '%s\n' 'Supply an absolute PNG output path.' >&2; exit 2 ;;
+esac
+
+/usr/sbin/screencapture -x -o -l "$window_id" "$2"
+/usr/bin/sips -g pixelWidth -g pixelHeight "$2"

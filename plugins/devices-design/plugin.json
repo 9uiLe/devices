@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "devices-design",
+  "version": "0.1.0",
+  "description": "Devices の macOS アプリと CLI で、端末操作の課題を調べ、設計案を試作して検証するスキル集。",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Devices Design",
+        "shortDescription": "Devices の操作フローを調べ、試作で比較する",
+        "category": "Developer Tools"
+      }
+    }
+  }
+}

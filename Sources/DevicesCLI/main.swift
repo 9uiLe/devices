@@ -1,0 +1,227 @@
+import DevicesCore
+import Foundation
+
+let help = """
+Usage: devices <command>
+
+  list [--json]
+  capacity
+  avds
+  add <ios|android|both> [options]
+  boot <device> [--no-wait]
+  shutdown <device>
+  session start [--name] <name> <device|avd:TEMPLATE@PORT> [<device|avd:TEMPLATE@PORT>]
+  session list
+  session <wait|renew|release> <session-id>
+  session exec <session-id> -- <command> [args...]
+  screenshot <device> <output.png>
+  record <device> <seconds> <output.mp4>
+  measure-mirror <device> <seconds>
+  describe <device>
+  tap <device> <x> <y>
+  tap <device> --label <label>
+  swipe <device> <x1> <y1> <x2> <y2>
+  home <device>
+  type <device> <text>
+  apps <device>
+  install <device> <file.apk>
+  launch <device> <app-id>
+  open-url <device> <url>
+  appearance <device> <light|dark>
+  batch <home|light|dark> <device>...
+
+Use the device ID from 'devices list'. Apple coordinates are in points.
+Android coordinates are in pixels. Quote text, labels and URLs in your shell.
+Each session accepts one iOS simulator, one Android emulator, or one of each.
+Run 'devices add --help' for device provisioning.
+"""
+
+struct CLIError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+func printError(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
+func coordinate(_ value: String) throws -> Int {
+    guard let number = Int(value), number >= 0 else {
+        throw CLIError(message: "A coordinate must be a non-negative integer.")
+    }
+    return number
+}
+
+func printJSON(_ value: some Encodable) throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    encoder.dateEncodingStrategy = .iso8601
+    FileHandle.standardOutput.write(try encoder.encode(value))
+    FileHandle.standardOutput.write(Data([0x0A]))
+}
+
+func run(_ arguments: [String]) throws {
+    guard let command = arguments.first, !["help", "--help", "-h"].contains(command) else {
+        print(help)
+        return
+    }
+
+    let values = Array(arguments.dropFirst())
+    if command == "list" {
+        guard values.isEmpty || values == ["--json"] else {
+            throw CLIError(message: "Usage: devices list [--json]")
+        }
+        let inventory = Devices.inventory()
+        if values == ["--json"] {
+            try printJSON(inventory)
+        } else {
+            for device in inventory.devices {
+                print([device.id, device.state, device.name].joined(separator: "\t"))
+            }
+            for issue in inventory.issues {
+                printError(issue)
+            }
+        }
+        return
+    }
+    if command == "capacity" {
+        guard values.isEmpty else { throw CLIError(message: "Usage: devices capacity") }
+        try printJSON(DeviceCapacity.report())
+        return
+    }
+    if command == "avds" {
+        guard values.isEmpty else { throw CLIError(message: "Usage: devices avds") }
+        for name in try Devices.androidAVDs() { print(name) }
+        return
+    }
+    if command == "add" {
+        try runAdd(values)
+        return
+    }
+    if command == "batch" {
+        try runBatch(values)
+        return
+    }
+
+    if command == "session" {
+        try runSession(values)
+        return
+    }
+    let arities: [String: Int] = [
+        "boot": 1, "screenshot": 2, "record": 3, "measure-mirror": 2, "describe": 1, "tap": 3, "swipe": 5,
+        "home": 1, "type": 2, "apps": 1, "install": 2, "launch": 2, "open-url": 2, "appearance": 2,
+        "shutdown": 1,
+    ]
+    let noWait = command == "boot" && values.count == 2 && values[1] == "--no-wait"
+    guard let arity = arities[command], values.count == arity || noWait else {
+        throw CLIError(message: "Invalid command or arguments. Run 'devices --help'.")
+    }
+
+    let device: Device
+    if ["tap", "swipe", "home"].contains(command) {
+        device = try Devices.operationTarget(values[0])
+    } else {
+        let inventory = Devices.inventory()
+        guard let match = inventory.devices.first(where: { $0.id == values[0] }) else {
+            let details = inventory.issues.isEmpty ? "" : "\n" + inventory.issues.joined(separator: "\n")
+            throw CLIError(message: "Device '\(values[0])' was not found. Run 'devices list'.\(details)")
+        }
+        device = match
+    }
+
+    switch command {
+    case "boot":
+        try Devices.boot(device, wait: !noWait)
+    case "shutdown":
+        try Devices.shutdown(device)
+    case "screenshot":
+        let destination = URL(filePath: values[1])
+        guard destination.pathExtension.lowercased() == "png" else {
+            throw CLIError(message: "The screenshot filename must end in .png.")
+        }
+        try Devices.screenshot(device).write(to: destination, options: .atomic)
+        print(destination.path)
+    case "record":
+        guard let seconds = Int(values[1]) else {
+            throw CLIError(message: "The recording length must be an integer number of seconds.")
+        }
+        let destination = URL(filePath: values[2])
+        try Devices.record(device, seconds: seconds, to: destination)
+        print(destination.path)
+    case "measure-mirror":
+        guard let seconds = Int(values[1]) else {
+            throw CLIError(message: "The sample length must be an integer number of seconds.")
+        }
+        try printJSON(FrameMeasurement.capture(device, seconds: seconds))
+    case "describe":
+        FileHandle.standardOutput.write(try Devices.describe(device))
+    case "tap":
+        if values[1] == "--label" {
+            try Devices.tapLabel(device, label: values[2])
+        } else {
+            try Devices.tap(device, x: coordinate(values[1]), y: coordinate(values[2]))
+        }
+    case "swipe":
+        try Devices.swipe(
+            device, fromX: coordinate(values[1]), fromY: coordinate(values[2]),
+            toX: coordinate(values[3]), toY: coordinate(values[4])
+        )
+    case "home":
+        try Devices.home(device)
+    case "type":
+        try Devices.type(device, text: values[1])
+    case "apps":
+        try printJSON(Devices.installedApps(device))
+    case "install":
+        try Devices.installAPK(device, from: URL(filePath: values[1]))
+    case "launch":
+        try Devices.launch(device, bundleID: values[1])
+    case "open-url":
+        guard let url = URL(string: values[1]), url.scheme != nil else {
+            throw CLIError(message: "Provide a URL with a scheme, such as https://.")
+        }
+        try Devices.openURL(device, url: url)
+    case "appearance":
+        guard ["light", "dark"].contains(values[1]) else {
+            throw CLIError(message: "Choose light or dark.")
+        }
+        try Devices.appearance(device, dark: values[1] == "dark")
+    default:
+        throw CLIError(message: "Unknown command.")
+    }
+}
+
+func runBatch(_ arguments: [String]) throws {
+    guard let name = arguments.first, arguments.count > 1 else {
+        throw CLIError(message: "Usage: devices batch <home|light|dark> <device>...")
+    }
+    let action: DeviceAction
+    switch name {
+    case "home": action = .home
+    case "light": action = .appearance(dark: false)
+    case "dark": action = .appearance(dark: true)
+    default: throw CLIError(message: "Choose home, light or dark.")
+    }
+    let inventory = Devices.inventory()
+    let members = arguments.dropFirst().map { id in
+        inventory.devices.first(where: { $0.id == id }).map(GroupMember.init(device:))
+            ?? GroupMember(id: id, name: id)
+    }
+    let receipts = try Devices.execute(action, members: members, inventory: inventory)
+    try printJSON(receipts)
+    if receipts.contains(where: { receipt in
+        switch receipt.outcome {
+        case .completed: false
+        case .failed, .unavailable: true
+        }
+    }) {
+        throw CLIError(message: "One or more device operations did not complete. See the receipts.")
+    }
+}
+
+do {
+    try run(Array(CommandLine.arguments.dropFirst()))
+} catch {
+    printError("devices: \(error.localizedDescription)")
+    exit(EXIT_FAILURE)
+}

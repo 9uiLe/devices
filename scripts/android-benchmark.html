@@ -1,0 +1,14 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { margin: 0; background: #206; }
+  .marker {
+    height: 100vh;
+    width: 45vw;
+    background: #fc0;
+    animation: move .75s ease-in-out infinite alternate;
+    will-change: transform;
+  }
+  @keyframes move { to { transform: translateX(55vw); } }
+</style>
+<div class="marker"></div>

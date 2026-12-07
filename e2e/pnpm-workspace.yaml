@@ -1,0 +1,10 @@
+autoInstallPeers: false
+blockExoticSubdeps: true
+minimumReleaseAgeStrict: true
+minimumReleaseAgeExclude:
+  - '@e2e-dev/core@0.26.1'
+  - '@e2e-dev/desktop-darwin-arm64@0.1.1'
+  - '@e2e-dev/desktop-darwin-x64@0.1.1'
+  - '@e2e-dev/desktop@0.1.1'
+  - e2e@0.26.1
+nodeLinker: isolated

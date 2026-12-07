@@ -1,0 +1,61 @@
+import Darwin
+import DevicesCore
+import Foundation
+
+func runSession(_ arguments: [String]) throws {
+    switch arguments.first {
+    case "start":
+        let options = arguments.dropFirst()
+        let hasNameFlag = options.first == "--name"
+        let values = hasNameFlag ? options.dropFirst() : options
+        let missingName = CLIError(message: "A session name is required. Use 'devices session start <name> <device> [<device>]'.")
+        guard let name = values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            throw missingName
+        }
+        if !hasNameFlag, let separator = name.firstIndex(of: ":") {
+            let prefix = String(name[..<separator])
+            if prefix == "avd" || Device.Platform(rawValue: prefix) != nil { throw missingName }
+        }
+        let targets = Array(values.dropFirst())
+        guard !targets.isEmpty else {
+            throw CLIError(message: "Specify one device or one of each platform after the session name.")
+        }
+        let session = try DeviceSessions.start(name: name, targets: targets)
+        try printJSON(session)
+        if case .failed(let errors) = session.startup { throw CLIError(message: errors.joined(separator: "\n")) }
+    case "list" where arguments.count == 1:
+        try printJSON(DeviceSessions.list())
+    case "wait" where arguments.count == 2:
+        guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Provide a session ID.") }
+        try printJSON(DeviceSessions.waitUntilReady(id))
+    case "exec" where arguments.count >= 4 && arguments[2] == "--":
+        guard let id = UUID(uuidString: arguments[1]), !arguments[3].hasPrefix("-"), !arguments[3].contains("=") else {
+            throw CLIError(message: "Enter a session ID and a command to run.")
+        }
+        let status = try DeviceSessions.withAgent(id) {
+            let process = Process()
+            process.executableURL = URL(filePath: "/usr/bin/env")
+            process.arguments = Array(arguments.dropFirst(3))
+            try process.run()
+            let pid = process.processIdentifier
+            let signals = [SIGINT, SIGTERM, SIGHUP].map { number in
+                signal(number, SIG_IGN)
+                let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+                source.setEventHandler { _ = kill(pid, number) }
+                source.resume()
+                return source
+            }
+            defer { signals.forEach { $0.cancel() } }
+            process.waitUntilExit()
+            return process.terminationReason == .uncaughtSignal ? process.terminationStatus + 128 : process.terminationStatus
+        }
+        exit(status)
+    case "renew", "release":
+        guard arguments.count == 2, let id = UUID(uuidString: arguments[1]) else {
+            throw CLIError(message: "Provide a session ID from 'devices session list'.")
+        }
+        try printJSON(arguments[0] == "renew" ? DeviceSessions.renew(id) : DeviceSessions.release(id))
+    default:
+        throw CLIError(message: "Run 'devices --help' for session commands.")
+    }
+}

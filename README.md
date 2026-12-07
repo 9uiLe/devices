@@ -1,0 +1,198 @@
+# Devices
+
+iOS シミュレータと Android エミュレータを Mac から表示・操作します。CLI で端末を指定し、Mac アプリでセッションを開きます。
+
+画面の状態、CLI の全コマンドと引数、技術スタックは [開発者向け仕様書](docs/developer-spec.md) を参照してください。
+
+## 起動する
+
+開発には Nix を使います。`./scripts/dev.sh` で Rust コンパイラ、Cargo、Rustfmt、Python、AXe が使えます。バージョンは `flake.lock` で固定します。`build-core.sh` は Nix の Cargo と Rust コンパイラを使い、Nix が取り込んだ依存ライブラリからオフラインでビルドします。
+
+```sh
+./scripts/dev.sh
+./scripts/check-toolchain.sh
+./scripts/build-app.sh
+/usr/bin/xcrun swift build -c release --product devices
+./scripts/run-app.sh
+```
+
+Android も操作する場合は `./scripts/dev.sh --android` で入り直します。Android SDK ライセンスに同意済みの環境で Android 用シェルを選択してください。`./scripts/check-toolchain.sh --android` は Nix の ADB、エミュレータと API 32 の ARM64 イメージを確認します。
+
+Xcode 27（ビルド `27A266a`）と iOS 27.0 ランタイム（`24A434`）は Apple の配布物をホストに用意します。Xcode が既定の場所以外にある場合は `DEVELOPER_DIR` を指定します。`./scripts/check-toolchain.sh --ios` でランタイムのビルド番号を確認できます。
+
+左の一覧からセッションを開き、中央の映像で端末を操作します。ミラーをクリックするとタップになり、ドラッグするとスワイプになります。
+
+端末の右にある外観ボタンを押すと、端末のライトとダークが切り替わります。録画ボタンを押すと録画が始まり、同じ位置の停止ボタンを押すと保存先を選べます。保存形式は iOS が MOV、Android が MP4 です。Android の録画ツールに上限がある場合、上限に達した時点で保存先を選べます。
+
+iOS のミラーは CoreSimulator の描画バッファを Metal に渡します。タップ、スワイプ、文字入力と UI ツリー取得には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
+
+Android のライブ映像は非圧縮 RGB フレームを受信します。長辺は単体表示で最大 640 px、グループ表示で最大 512 px です。PNG 保存には端末の解像度を使います。ライブ経路が失敗した場合はスクリーンショットを定期取得します。性能と再現手順は [単体表示の計測](docs/performance.md) と [4 台の計測](docs/multi-device-performance.md) を参照してください。
+
+## CLI で端末を指定する
+
+`devices list --json` で、Devices CLI から追加した端末の ID を確認します。iOS は `simulator:`、Android は `android:` から始まる ID を使います。Mac アプリのサイドバーに CLI で作成したセッションが自動で表示されます。各行の右側のアイコンで、割り当てた端末の種類を確認できます。
+
+```sh
+cli="$(/usr/bin/xcrun swift build -c release --show-bin-path)/devices"
+"$cli" list --json
+"$cli" session start feature-a "$ios_id" "$android_id"
+```
+
+セッション名は必須です。名前が `simulator:`、`android:`、`avd:` で始まる場合は、`session start --name` に続けて名前と端末 ID を渡します。
+
+セッションに指定できるのは、iOS 1 台、Android 1 台、または iOS と Android を 1 台ずつです。割り当てる端末を変えるときは、現在のセッションを `session release` で解放し、新しい端末 ID で `session start` を実行します。
+
+キャンバスには CLI で指定した端末だけが表示されます。iOS と Android を1台ずつ指定すると、iOS が左、Android が右に並びます。ホームへの移動や外観の切り替えには、各端末の横にあるボタンを使います。
+
+## 操作フローを設計する
+
+Codex のプラグイン一覧で **Devices** をソースに選び、**Devices Design** をインストールします。CLI から設定する場合は、プロジェクトのルートで実行します。
+
+```sh
+codex plugin marketplace add .
+codex plugin add devices-design@devices-local
+```
+
+新しい Codex セッションで `$devices-design:design` に設計したい操作を続けます。たとえば「`$devices-design:design` 並んだ端末の起動状況を見分けられる表示を設計して」と依頼できます。個別の工程から始める場合は、`$devices-design:design-compare` や `$devices-design:design-validate` を指定します。 [設計の入口](plugins/devices-design/skills/design/SKILL.md) · [pstack の調査と設計判断](docs/devices-design-rationale.md)
+
+## CLI で操作する
+
+```sh
+./scripts/build-core.sh
+/usr/bin/xcrun swift build -c release --product devices
+cli="$(/usr/bin/xcrun swift build -c release --show-bin-path)/devices"
+"$cli" list --json
+```
+
+一覧が返す `id` を `target` に設定してください。座標は iOS ではポイント、Android ではピクセルです。`describe` は iOS では AXe の JSON、Android では UI Automator の XML を返します。文字入力は iOS ではキーボード配列に依存し、Android では印字可能な ASCII に対応します。
+
+```sh
+"$cli" screenshot "$target" screen.png
+"$cli" describe "$target"
+"$cli" tap "$target" --label '一般'
+"$cli" apps "$target"
+"$cli" record "$target" 5 screen.mp4
+"$cli" --help
+```
+
+ラベル指定のタップは iOS シミュレータで使えます。CLI の録画時間は 1〜30 秒です。
+
+Android エミュレータに APK を入れるには `"$cli" install android:emulator-5558 ./app.apk` を実行します。同じパッケージの更新では、端末側のアプリデータを引き継ぎます。
+
+`batch` はホーム操作や外観の変更を複数の端末で同時に実行します。結果は端末ごとの JSON で返り、一台でも実行できなかった場合は CLI が非ゼロで終了します。4 台の操作時間と処理の重なりは `scripts/e2e-group.py` で計測できます。
+
+Rust と描画の境界は [端末グループの構成](docs/architecture.md) を参照してください。
+
+### エージェント用の端末を確保する
+
+端末の追加は `devices add ios`、`devices add android`、`devices add both` から選びます。`add` は起動完了まで待ち、端末 ID を JSON で返します。iOS の端末タイプとランタイム ID は `xcrun simctl list devicetypes` と `xcrun simctl list runtimes`、Android のテンプレート名は `devices avds` で確認できます。Xcode や Android Studio で追加した端末や以前のセッションは、Devices に自動で取り込みません。
+
+`devices session start` に `devices list` の端末 ID、または `avd:テンプレート名@ポート` を渡します。停止中の iOS シミュレータと指定した Android テンプレートを、端末のウィンドウを開かずに起動します。
+
+以下は `./scripts/dev.sh --e2e` で入ったシェルで実行します。Android テンプレート名は `devices avds` で確認できます。
+
+```sh
+"$cli" session start feature-a "$ios_id" avd:Pixel_API_32@5558
+"$cli" session wait "$session_id"
+"$cli" session exec "$session_id" -- ./scripts/test-e2e.sh --android-app \
+  android:emulator-5558 ./app.apk com.example.app ./scenario.json
+```
+
+`session start` が返す JSON の `id` を `session_id` に設定します。`session wait` が全台の起動を確認します。`session exec` の実行中はキャンバスの右上に **エージェント使用中** と表示され、終了後も同じセッションでライブ画面を開けます。手動で操作を続ける場合は `session renew` で確保期限を 5 分延長し、作業後は `session release` を実行します。解放後や期限切れの後も、起動している端末のライブ画面を同じセッションで開けます。
+
+別の開発には、空いている端末か別のポートを割り当てます。`avd:` は同じテンプレートの読み取り専用インスタンスを起動します。Android 内ではアプリのインストールとデータ書き込みができ、終了するとその実行の変更は破棄されます。対応する Quick Boot スナップショットがあれば、起動時に読み込みます。[Android Emulator の複数起動](https://developer.android.com/studio/releases/emulator#28-0-16)
+
+スナップショット復元後に操作できない場合は、対象を `devices shutdown android:emulator-5558` で停止し、`devices add android --avd Pixel_API_32 --port 5558 --cold` でコールド起動します。
+
+独立した iOS データが必要なときは、`devices add ios --name <name> --clone <simulator>` で停止中の管理対象を複製し、返された ID を使います。終了後も不要な端末は `devices shutdown <device>` で停止できます。起動直後に CLI を戻す場合は `devices boot <simulator> --no-wait` を使います。
+
+### 端末の上限を設定する
+
+`devices capacity` で Devices が管理する端末の使用数、上限、追加できる台数を確認できます。既定の上限は iOS の登録済みシミュレータ 4 台と、Android の同時起動 2 台です。上限に達すると iOS の作成・複製または新しい AVD インスタンスの起動を拒否します。管理中の iOS の起動や、起動済み Android の再利用は引き続きできます。
+
+変更する場合は `~/Library/Application Support/Devices/Capacity.json` を作成し、次のように指定します。`0` でその種類の追加を止められます。
+
+```json
+{
+  "iosSimulators": 4,
+  "androidInstances": 2
+}
+```
+
+iOS は停止中も 1 台として数え、Xcode から端末を削除すると枠が空きます。Android は停止するとその枠が空きます。
+
+## 端末操作の E2E を実行する
+
+Devices CLI で検証用の iOS シミュレータと Android エミュレータを各 2 台起動します。`devices list` の端末 ID をそのまま指定します。iOS は `simulator:<UUID>`、Android は `android:emulator-<ポート>` です。E2E はプラットフォーム別に並列で実行し、端末の検出、外観変更、設定アプリからホームへの復帰を検証します。
+
+```sh
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh "$ios_id_1" "$ios_id_2" "$android_id_1" "$android_id_2"
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh --four-device "$ios_id_1" "$ios_id_2" "$android_id_1" "$android_id_2"
+```
+
+`--four-device` は 4 台を一つの `devices batch` で操作し、全台のコマンド実行区間が重なったことも検証します。実行結果と端末別のコマンド時刻は `.build/e2e-run.*/ios/artifacts`、`android/artifacts`、または `mixed/artifacts` に出力されます。
+
+macOS ウィンドウとキャンバスを検証する場合は `--desktop --paired` を使います。4 台指定の既定の構文に `--desktop` を付けると、iOS と Android を引数の各順番で 1 台ずつ組にして並列に検証します。`--desktop --doctor` で実行元アプリの権限を確認できます。画面収録を許可している場合、`DEVICES_E2E_SCREENSHOT=1` を指定すると成功時のキャンバスも保存します。 [e2e の運用](docs/e2e-adoption.md)
+
+### iOS と Android のセットで E2E を実行する
+
+`--paired` には iOS と Android の端末 ID を交互に渡します。1 組から実行でき、複数組を指定するとセットごとに別の E2E プロセスが並行して動きます。端末の重複指定はエラーになります。
+
+```sh
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh --paired \
+  "$ios_id_1" "$android_id_1" "$ios_id_2" "$android_id_2"
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh --desktop --paired "$ios_id_1" "$android_id_1"
+```
+
+端末別の結果は `.build/e2e-run.*/pair-1/artifacts`、`pair-2/artifacts` などに保存します。1セットだけの場合は `pair/artifacts` に保存します。デスクトップのテストは CLI で端末を割り当て、各セッションで指定した端末だけのライブ映像が見えることを確認します。
+
+### Devices アプリの操作と保存を E2E で確認する
+
+両方の端末が必要なら、`devices add both` を 1 回実行します。`./scripts/dev.sh --e2e` で入ったシェルでは、返された `simulator:…` と `android:…` の ID をそのまま E2E に渡せます。`--avd` は `devices avds` に表示されたテンプレート名に置き換えてください。
+
+```sh
+pair=$("$cli" add both --name 'E2E iPhone' --device-type 'iPhone 17 Pro' \
+  --runtime com.apple.CoreSimulator.SimRuntime.iOS-27-0 --avd Pixel_API_32 --port 5558) || exit $?
+ios_id=$(printf '%s' "$pair" | python3 -c 'import json, sys; print(json.load(sys.stdin)["ios"])')
+android_id=$(printf '%s' "$pair" | python3 -c 'import json, sys; print(json.load(sys.stdin)["android"])')
+./scripts/test-e2e.sh --desktop-app paired "$ios_id" "$android_id"
+```
+
+`paired` は 1 台ずつを同じキャンバスに配置します。`all` は iOS 単体、Android 単体、ペアの順に、それぞれ空のセッション一覧から検証します。各構成は個別にも実行できます。
+
+```sh
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh --desktop-app ios "$ios_id"
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh --desktop-app android "$android_id"
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh --desktop-app paired "$ios_id" "$android_id"
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh --desktop-app all "$ios_id" "$android_id"
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh --desktop-app diagnostics
+```
+
+セッションの自動反映、ライブ画面の入力、端末別の操作、PNG の保存とキャンセル、動画の保存、解放後の表示を確認します。`diagnostics` は端末の引数を取らず、ADB を検出できない場合の詳細表示を確認します。操作テストは macOS のポインタとキーボードを使うため、実行中は Devices を前面に保ちます。各構成の PNG、動画、検証結果は `.build/e2e-run.*/<構成>/artifacts` に保存します。 [E2E の運用](docs/e2e-adoption.md)
+
+### 開発中の Android アプリを E2E で確認する
+
+ビルド済み APK、`devices add android` で起動したエミュレータの ID、アプリのパッケージ名、シナリオを指定します。`e2e` は `devices` CLI を呼び出してインストール、起動、画面の読み取り、タップ、PNG 保存を行います。開発ごとに別のエミュレータを割り当てれば、APK ができた順にそれぞれ実行できます。
+
+```sh
+./scripts/dev.sh --e2e ./scripts/test-e2e.sh --android-app \
+  android:emulator-5558 ./app.apk com.example.app ./scenario.json
+```
+
+`initial` に起動後の画面テキスト、`tap` にコントロールのテキストまたはアクセシビリティラベル、`expect` にタップ後の画面テキストを指定します。テキストは完全一致で確認します。
+
+```json
+{
+  "initial": "Ready",
+  "steps": [{ "tap": "Continue", "expect": "Complete" }]
+}
+```
+
+報告書 `report.json`、APK の SHA-256 とインストール時刻を記した `install.json`、最後の画面 `final-screen.png` は、実行時に表示される `artifacts` ディレクトリに保存されます。
+`report.json` には、撮影に成功した試行ごとに最後の画面のパスを記録します。CLI で撮影した PNG は加工せず保存するため、レポートでは `download`（`image/png`）として扱います。
+
+異なる APK の並列検証を再現するには、起動済みの新規テスト用 AVD を 2 台用意して次を実行します。スクリプトは A のインストール完了を待って B をビルドし、両方のインストールが済んだ後も E2E の実行区間が重なったことを確認します。
+
+```sh
+./scripts/dev.sh --e2e ./scripts/prove-android-app-e2e.sh android:emulator-5558 android:emulator-5560
+```
