@@ -168,6 +168,10 @@ fi
 binary_dir=$(/usr/bin/xcrun swift build -c release --show-bin-path)
 cp "$binary_dir/devices" "$run_dir/devices"
 
+case "$operation" in
+    run|desktop-app|android-app) "$python" scripts/test-cli-contract.py "$run_dir/devices" ;;
+esac
+
 if [ "$#" -gt 0 ]; then
     "$run_dir/devices" list --json | "$python" -c '
 import json

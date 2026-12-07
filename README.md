@@ -2,7 +2,7 @@
 
 iOS シミュレータと Android エミュレータを Mac から表示・操作します。CLI で端末を指定し、Mac アプリでセッションを開きます。
 
-画面の状態、CLI の全コマンドと引数、技術スタックは [開発者向け仕様書](docs/developer-spec.md) を参照してください。
+画面の状態と CLI の出力は [開発者向け仕様書](docs/developer-spec.md) を参照してください。コマンドの構文は `devices --help` で確認できます。
 
 ## 起動する
 
@@ -85,7 +85,7 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 
 ### エージェント用の端末を確保する
 
-端末の追加は `devices add ios`、`devices add android`、`devices add both` から選びます。`add` は起動完了まで待ち、端末 ID を JSON で返します。iOS の端末タイプとランタイム ID は `xcrun simctl list devicetypes` と `xcrun simctl list runtimes`、Android のテンプレート名は `devices avds` で確認できます。Xcode や Android Studio で追加した端末や以前のセッションは、Devices に自動で取り込みません。
+最初に `devices capacity` と `devices list` で空き枠と再利用できる端末を確認します。新たに追加する場合は `devices add --help` で iOS、Android、両方の構文を確認してください。`add` は起動完了まで待ち、端末 ID を JSON で返します。iOS の端末タイプとランタイム ID は `xcrun simctl list devicetypes` と `xcrun simctl list runtimes`、Android のテンプレート名は `devices avds` で確認できます。Xcode や Android Studio で追加した端末や以前のセッションは、Devices に自動で取り込みません。
 
 `devices session start` に `devices list` の端末 ID、または `avd:テンプレート名@ポート` を渡します。停止中の iOS シミュレータと指定した Android テンプレートを、端末のウィンドウを開かずに起動します。
 
@@ -123,6 +123,12 @@ iOS は停止中も 1 台として数え、Xcode から端末を削除すると�
 
 ## 端末操作の E2E を実行する
 
+E2E は端末を操作する前に、隔離した設定を使って CLI の端末上限と管理対象の扱いを確認します。ビルド済みの CLI を使うと、この確認だけを端末なしで実行できます。
+
+```sh
+python3 scripts/test-cli-contract.py "$cli"
+```
+
 Devices CLI で検証用の iOS シミュレータと Android エミュレータを各 2 台起動します。`devices list` の端末 ID をそのまま指定します。iOS は `simulator:<UUID>`、Android は `android:emulator-<ポート>` です。E2E はプラットフォーム別に並列で実行し、端末の検出、外観変更、設定アプリからホームへの復帰を検証します。
 
 ```sh
@@ -148,7 +154,7 @@ macOS ウィンドウとキャンバスを検証する場合は `--desktop --pai
 
 ### Devices アプリの操作と保存を E2E で確認する
 
-両方の端末が必要なら、`devices add both` を 1 回実行します。`./scripts/dev.sh --e2e` で入ったシェルでは、返された `simulator:…` と `android:…` の ID をそのまま E2E に渡せます。`--avd` は `devices avds` に表示されたテンプレート名に置き換えてください。
+再利用できる端末がなければ、`devices add both` で iOS と Android を 1 台ずつ追加します。`./scripts/dev.sh --e2e` で入ったシェルでは、返された `simulator:…` と `android:…` の ID をそのまま E2E に渡せます。`--avd` は `devices avds` に表示されたテンプレート名に置き換えてください。
 
 ```sh
 pair=$("$cli" add both --name 'E2E iPhone' --device-type 'iPhone 17 Pro' \
