@@ -1,4 +1,22 @@
+# Build outputs
 .build/
 .swiftpm/
-.DS_Store
+/DerivedData/
+/Rust/DevicesCore/target/
 /Sources/RustDevicesBridge/BuildFingerprint.h
+/result
+/result-[0-9]*
+
+# E2E dependencies and outputs
+/e2e/node_modules/
+/e2e/artifacts/
+/*.apk
+__pycache__/
+*.pyc
+
+# Local settings
+.DS_Store
+xcuserdata/
+/.direnv/
+/.env
+/.env.local
