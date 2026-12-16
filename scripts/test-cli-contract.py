@@ -50,6 +50,37 @@ class DeviceCLIContract(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(reason, result.stderr)
 
+    def test_unresponsive_axe_is_reaped_once_and_the_next_command_can_run(self):
+        self.state.mkdir(parents=True)
+        udid = str(uuid4()).upper()
+        target = "simulator:" + udid
+        (self.state / "ManagediOS.json").write_text(json.dumps([udid]))
+        axe = self.state / "fake-axe"
+        axe.write_text("""#!/bin/sh
+echo "$1 $$" >> "$0.calls"
+if [ "$1" != swipe ]; then
+    trap '' TERM
+    exec /bin/sleep 10
+fi
+""")
+        axe.chmod(0o700)
+        self.env["DEVICES_AXE"] = str(axe)
+        commands = [("home", target), ("tap", target, "--label", "private label")]
+        children = [subprocess.Popen([CLI, *args], env=self.env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True) for args in commands]
+        results = [child.communicate(timeout=15) for child in children]
+        for child, (_, error) in zip(children, results):
+            self.assertNotEqual(child.returncode, 0, error)
+            self.assertIn("timed out", error)
+            self.assertNotIn("private label", error)
+        calls = Path(str(axe) + ".calls").read_text().splitlines()
+        self.assertCountEqual([line.split()[0] for line in calls], ["button", "tap"])
+        for line in calls:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(line.split()[1]), 0)
+        followup = self.cli("swipe", target, "0", "0", "1", "1")
+        self.assertEqual(followup.returncode, 0, followup.stderr)
+
     def test_inspection_only_accepts_assigned_simulators_and_known_features(self):
         target = "simulator:" + str(uuid4()).upper()
         self.rejected("inspect", target, "--requires", "unknown", reason="Unknown simulator feature")
