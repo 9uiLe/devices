@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import DevicesCore
 
@@ -15,6 +16,7 @@ struct SimulatorSlimTests {
             "com.apple.apsd", "com.apple.storekitd", "com.apple.itunesstored", "com.apple.amsaccountsd",
             "com.apple.swcd", "com.apple.cloudd", "com.apple.chronod", "com.apple.liveactivitiesd",
             "com.apple.healthd", "com.apple.fitcore", "com.apple.fitnesscoachingd", "com.apple.weatherd",
+            "com.apple.PosterBoard",
         ]
         #expect(plan.required == protected)
         #expect(plan.unload.contains("com.apple.assistantd"))
@@ -27,7 +29,7 @@ struct SimulatorSlimTests {
     @Test func refusesMissingOrDisabledRequirementsAndIncompleteRemoval() throws {
         let plan = SimulatorSlim.Plan(keeping: [.news])
         let all = plan.required.union(plan.unload)
-        for label in ["com.apple.apsd", "com.apple.newsd"] {
+        for label in ["com.apple.apsd", "com.apple.newsd", "com.apple.PosterBoard"] {
             #expect(throws: DeviceError.self) {
                 try plan.verify(services(all, disabled: label), applied: false)
             }
@@ -41,6 +43,33 @@ struct SimulatorSlimTests {
         #expect(throws: DeviceError.self) {
             try plan.verify(services(plan.required, disabled: "com.apple.homed"), applied: true)
         }
+    }
+
+    @Test func wallpaperBuildAndPreferenceVerification() throws {
+        #expect(SimulatorSlim.Wallpaper.supports("24A434"))
+        #expect(!SimulatorSlim.Wallpaper.supports("24A435"))
+        #expect(!SimulatorSlim.Wallpaper.supports(nil))
+        try SimulatorSlim.Wallpaper.requireSupportedBuild("24A434")
+        #expect(throws: DeviceError.self) { try SimulatorSlim.Wallpaper.requireSupportedBuild(nil) }
+        #expect(throws: DeviceError.self) { try SimulatorSlim.Wallpaper.requireSupportedBuild("24A435") }
+        try SimulatorSlim.Wallpaper.verify(["KEYNOTE_MODE": true])
+        let invalidPreferences: [[String: Any]] = [[:], ["KEYNOTE_MODE": false], ["KEYNOTE_MODE": 1], ["KEYNOTE_MODE": "1"]]
+        for invalid in invalidPreferences {
+            #expect(throws: DeviceError.self) { try SimulatorSlim.Wallpaper.verify(invalid) }
+        }
+    }
+
+    @Test func onlyOptedInRecordsOwnTheWallpaperPreference() throws {
+        let decoder = JSONDecoder()
+        func record(keeping: [String], reducesWallpaperWork: Bool? = nil) throws -> DeviceSession.Slim {
+            var data: [String: Any] = ["simulatorID": "simulator:fixture", "keeping": keeping]
+            data["reducesWallpaperWork"] = reducesWallpaperWork
+            return try decoder.decode(DeviceSession.Slim.self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        #expect(try !record(keeping: []).ownsWallpaperPreference)
+        #expect(try !record(keeping: [], reducesWallpaperWork: false).ownsWallpaperPreference)
+        #expect(try record(keeping: [], reducesWallpaperWork: true).ownsWallpaperPreference)
+        #expect(try !record(keeping: ["wallpaper"], reducesWallpaperWork: true).ownsWallpaperPreference)
     }
 
     @Test func keepingEverythingNeverRequestsABootout() {

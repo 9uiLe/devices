@@ -110,7 +110,7 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 
 ### iOS のセッションで一部のサービスを停止する（実験的機能）
 
-起動直後の計測ではメモリ削減を確認できませんでした。通常はこのオプションを省略してください。
+起動中のメモリ使用量を抑えたい場合は、テストに必要な機能を確認してから `--slim` を指定してください。通常のセッションには影響しません。
 
 iOS 27.0 で `--slim` を指定すると、指定端末の機種と OS を使って専用のシミュレータを 1 台新規作成します。元の端末やアプリのデータはコピーしません。**新規作成のたびに空き枠が 1 台分必要です。** 終了後も専用端末は残り、上限に含まれます。
 
@@ -118,9 +118,17 @@ iOS 27.0 で `--slim` を指定すると、指定端末の機種と OS を使っ
 "$cli" session start --slim --keep health,weather feature-a "$ios_id"
 ```
 
-この例ではヘルスケアと天気を残します。`--keep` で指定できるのは `siri`、`spotlight`、`health`、`home`（ホームアプリ）、`weather`、`news` です。指定しなかったグループのサービスを、その起動中だけ停止します。Push、StoreKit、Universal Links、iCloud、ウィジェットの関連サービスは常に残し、起動後に登録状態を確認します。アプリごとの配信・課金・同期などは別途テストしてください。
+この例ではヘルスケアと天気を残します。`--keep` で `siri`、`spotlight`、`health`、`home`（ホームアプリ）、`weather`、`news` を指定できます。指定しなかったグループのサービスは、その起動中だけ停止します。Push、StoreKit、Universal Links、iCloud、ウィジェット、PosterBoard は登録を確認します。配信や課金など、アプリ固有の動作は別途テストしてください。
 
-`session start` は軽量化の確認が終わるまで待ちます。戻り値の `slim.simulatorID` が専用端末で、`slim.unloaded` が停止したサービスです。`session release` 後も状態は続きます。`session close` で端末を停止すると、次回は通常の構成で起動します。手動で再起動した場合も軽量化は解除されます。[計測結果と制約](docs/performance.md#ios-シミュレータの軽量起動)を確認してください。
+iOS 27.0 のビルド `24A434` では、専用端末の壁紙ギャラリーの事前描画と更新も抑えます。**壁紙の選択や変更をテストするときは `--keep wallpaper` を指定してください。** ほかのグループとも組み合わせられます。
+
+```sh
+"$cli" session start --slim --keep wallpaper,health,weather feature-b "$ios_id"
+```
+
+`session start` は起動と設定の確認が終わるまで待ちます。`slim.simulatorID` は専用端末、`slim.unloaded` は停止したサービスです。`slim.reducesWallpaperWork` が `true` の場合、専用端末に壁紙の設定を追加します。対応外のビルドや既存の設定がある場合は追加しません。
+
+**作業後は `devices session close "$session_id"` を実行してください。** `session release` や端末の再起動だけでは、追加した壁紙設定が残ります。`close` は専用端末を停止し、追加した設定を削除します。手動で停止済みでも `close` が必要です。[計測結果と制約](docs/performance.md#ios-シミュレータの軽量起動)も確認してください。
 
 `avd:` は同じテンプレートの読み取り専用インスタンスを起動します。Android 内ではアプリのインストールとデータ書き込みができ、終了するとその実行の変更は破棄されます。対応する Quick Boot スナップショットがあれば、起動時に読み込みます。[Android Emulator の複数起動](https://developer.android.com/studio/releases/emulator#28-0-16)
 

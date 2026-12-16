@@ -147,6 +147,7 @@ fi
         target = "avd:TestAVD@5554"
         cases = [
             (("--keep", "siri"), "--keep requires --slim"),
+            (("--keep", "wallpaper"), "--keep requires --slim"),
             (("--slim", "--keep", "siri,unknown"), "Unknown slim group 'unknown'"),
             (("--slim", "--keep", "siri,,home"), "Unknown slim group ''"),
             (("--slim", "--keep", ""), "Unknown slim group ''"),
@@ -154,6 +155,7 @@ fi
             (("--slim", "--slim"), "Unexpected session start option"),
             (("--slim", "--keep", "--name"), "comma-separated list"),
             (("--slim",), "requires an iOS simulator"),
+            (("--slim", "--keep", "wallpaper"), "requires an iOS simulator"),
             (("--slim", "--keep", "siri,spotlight,health,home,weather,news", "--name"), "requires an iOS simulator"),
         ]
         for options, reason in cases:
@@ -168,10 +170,13 @@ fi
         simulator = "simulator:" + str(uuid4()).upper()
         session["members"] = [{"id": simulator, "name": "Existing iPhone"}]
         session["slim"] = {"simulatorID": simulator, "keeping": ["siri"], "unloaded": []}
-        session_file.write_text(json.dumps(session))
-        self.assertEqual(self.output("session", "release", session_id)["slim"], session["slim"])
-        self.rejected("session", "close", session_id, reason="does not own simulator")
-        self.assertEqual([record["id"] for record in self.output("session", "list")], [session_id])
+        for flag in ({}, {"reducesWallpaperWork": True}, {"reducesWallpaperWork": False}):
+            with self.subTest(wallpaper=flag):
+                session["slim"].update(flag)
+                session_file.write_text(json.dumps(session))
+                self.assertEqual(self.output("session", "release", session_id)["slim"], session["slim"])
+                self.rejected("session", "close", session_id, reason="does not own simulator")
+                self.assertEqual([record["id"] for record in self.output("session", "list")], [session_id])
 
     def test_concurrent_claims_use_distinct_ports_and_close_frees_the_original(self):
         # No SDK is installed in this fixture. Capture the assignments saved before boot fails.
