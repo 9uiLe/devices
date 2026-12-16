@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -49,6 +50,84 @@ class DeviceCLIContract(unittest.TestCase):
         result = self.cli(*args)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(reason, result.stderr)
+
+    def fake_android_sdk(self):
+        sdk = self.sessions.parent / "sdk"
+        avd_home = self.sessions.parent / "source-avds"
+        template = avd_home / "TestAVD.avd"
+        snapshot = template / "snapshots" / "default_boot"
+        snapshot.mkdir(parents=True)
+        (avd_home / "TestAVD.ini").write_text(f"path={template}\ntarget=android-32\n")
+        hardware = "hw.lcd.width=1080\nhw.lcd.height=1920\nhw.lcd.density=480\n"
+        (template / "config.ini").write_text(hardware)
+        (snapshot / "hardware.ini").write_text(hardware)
+        (snapshot / "snapshot.pb").write_bytes(b"template snapshot")
+        (snapshot / "ram.bin").write_bytes(b"template RAM")
+        probe = self.sessions.parent / "emulator.json"
+        emulator = sdk / "emulator" / "emulator"
+        adb = sdk / "platform-tools" / "adb"
+        emulator.parent.mkdir(parents=True)
+        adb.parent.mkdir()
+        emulator.write_text(f"#!{sys.executable}\n" + """import json
+import os
+from pathlib import Path
+import signal
+import socket
+import sys
+
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+args = sys.argv[1:]
+if args == ["-list-avds"]:
+    print("TestAVD")
+    sys.exit()
+if args == ["-help-share-vid"]:
+    sys.exit()
+
+avd_home = Path(os.environ["ANDROID_AVD_HOME"])
+ini = avd_home / (args[args.index("-avd") + 1] + ".ini")
+template = Path(next(line[5:] for line in ini.read_text().splitlines() if line.startswith("path=")))
+snapshot = template / "snapshots" / "default_boot" / "snapshot.pb"
+prior_snapshot = snapshot.read_text() if snapshot.exists() else None
+if snapshot.exists():
+    snapshot.write_text("emulator updated snapshot")
+probe = Path(os.environ["FAKE_EMULATOR_PROBE"])
+report = probe.with_suffix(".tmp")
+report.write_text(json.dumps({
+    "avdHome": str(avd_home), "avdPath": str(template), "args": args,
+    "snapshot": prior_snapshot, "pid": os.getpid(),
+}))
+report.replace(probe)
+if os.environ.get("FAKE_EMULATOR_FAIL"):
+    sys.exit(1)
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", int(args[args.index("-port") + 1])))
+    listener.listen()
+    while True:
+        connection, _ = listener.accept()
+        connection.close()
+""")
+        adb.write_text(f"#!{sys.executable}\n" + """import sys
+
+if sys.argv[1:] == ["devices", "-l"]:
+    print("List of devices attached")
+elif sys.argv[3:] == ["emu", "avd", "name"]:
+    print("TestAVD\\nOK")
+""")
+        emulator.chmod(0o700)
+        adb.chmod(0o700)
+        self.env.update(ANDROID_HOME=str(sdk), ANDROID_AVD_HOME=str(avd_home),
+                        DEVICES_ADB=str(adb), FAKE_EMULATOR_PROBE=str(probe))
+        with socket.socket() as listener:
+            for port in range(5682, 5553, -2):
+                try:
+                    listener.bind(("127.0.0.1", port))
+                    break
+                except OSError:
+                    continue
+            else:
+                self.fail("All emulator console ports are in use.")
+        return avd_home, snapshot / "snapshot.pb", probe, f"avd:TestAVD@{port}"
 
     def test_unresponsive_axe_is_reaped_once_and_the_next_command_can_run(self):
         self.state.mkdir(parents=True)
@@ -162,6 +241,97 @@ fi
             with self.subTest(options=options):
                 self.rejected("session", "start", *options, "Slim", target, reason=reason)
         self.assertEqual(self.output("session", "list"), [])
+
+    def test_session_start_rejects_duplicate_or_inapplicable_android_options(self):
+        for flag in ("--full-hd", "--cold"):
+            self.rejected("session", "start", flag, flag, "Android", "avd:TestAVD@5554",
+                          reason=f"Unexpected session start option '{flag}'")
+            for target in ("android:emulator-5554", "simulator:" + str(uuid4()).upper()):
+                with self.subTest(flag=flag, target=target):
+                    self.rejected("session", "start", flag, "Android", target, reason="require an avd: template")
+        self.assertEqual(self.output("session", "list"), [])
+
+    def test_session_quick_boot_uses_private_snapshot_until_close(self):
+        source, original_snapshot, probe, target = self.fake_android_sdk()
+        closed = False
+        try:
+            session = self.output("session", "start", "Quick Boot", target)
+            self.assertIn("submitted", session["startup"])
+            launch = json.loads(probe.read_text())
+            private_home = Path(launch["avdHome"])
+            private_avd = Path(launch["avdPath"])
+            self.assertNotEqual(private_home, source)
+            self.assertTrue(private_avd.is_relative_to(private_home))
+            self.assertEqual(launch["snapshot"], "template snapshot")
+            self.assertIn("-no-snapshot-save", launch["args"])
+            self.assertNotIn("-no-snapshot-load", launch["args"])
+            self.assertEqual(original_snapshot.read_bytes(), b"template snapshot")
+            self.assertEqual((private_avd / "snapshots/default_boot/snapshot.pb").read_text(),
+                             "emulator updated snapshot")
+            self.output("session", "release", session["id"])
+            self.assertTrue(private_home.exists())
+            self.assertIn("closedAt", self.output("session", "close", session["id"]))
+            closed = True
+            self.assertFalse(private_home.exists())
+            self.assertEqual(original_snapshot.read_bytes(), b"template snapshot")
+        finally:
+            if not closed and probe.exists():
+                try:
+                    os.kill(json.loads(probe.read_text())["pid"], signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
+    def test_interrupted_android_start_checks_ownership_before_cleanup(self):
+        _, original, probe, target = self.fake_android_sdk()
+        session = self.output("session", "start", "Interrupted", target)
+        file = self.sessions / (session["id"] + ".json")
+        saved = json.loads(file.read_text())
+        saved["startup"] = {"requesting": {}}
+        home = Path(json.loads(probe.read_text())["avdHome"])
+        try:
+            saved["members"][0]["name"] = "OtherAVD"
+            file.write_text(json.dumps(saved))
+            self.rejected("session", "close", session["id"], reason="owner changed")
+            self.assertTrue(home.exists())
+            self.assertEqual(self.output("capacity")["android"]["used"], 1)
+        finally:
+            saved["members"][0]["name"] = "TestAVD"
+            file.write_text(json.dumps(saved))
+            self.output("session", "close", session["id"])
+        self.assertFalse(home.exists())
+        self.assertEqual(original.read_bytes(), b"template snapshot")
+        self.assertEqual(self.output("capacity")["android"]["used"], 0)
+
+    def test_failed_android_start_removes_private_avd_and_honors_boot_flags(self):
+        source, original_snapshot, probe, target = self.fake_android_sdk()
+        self.env["FAKE_EMULATOR_FAIL"] = "1"
+        for options, compatible, cold in [(("--cold",), True, True),
+                                            (("--full-hd",), True, False),
+                                            (("--full-hd", "--cold"), True, True),
+                                            (("--full-hd",), False, True)]:
+            with self.subTest(options=options):
+                if not compatible:
+                    hardware = original_snapshot.with_name("hardware.ini")
+                    hardware.write_text(hardware.read_text().replace("hw.lcd.density=480", "hw.lcd.density=420"))
+                result = self.cli("session", "start", *options, "Failed boot", target)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(result.stdout, result.stderr)
+                session = json.loads(result.stdout)
+                self.assertIn("failed", session["startup"])
+                launch = json.loads(probe.read_text())
+                private_home = Path(launch["avdHome"])
+                self.assertNotEqual(private_home, source)
+                self.assertFalse(private_home.exists())
+                self.assertEqual("-no-snapshot-load" in launch["args"], cold)
+                self.assertIn("-no-snapshot-save", launch["args"])
+                if "--full-hd" in options:
+                    self.assertIn("1080x1920", launch["args"])
+                    self.assertIn("qemu.sf.lcd_density=480", launch["args"])
+                else:
+                    self.assertNotIn("-skin", launch["args"])
+                self.assertEqual(original_snapshot.read_bytes(), b"template snapshot")
+                self.output("session", "close", session["id"])
+                probe.unlink()
 
     def test_slim_close_rejects_a_simulator_not_owned_by_the_session(self):
         session_id = self.saved_session()

@@ -11,7 +11,8 @@ Usage: devices <command>
   boot <device> [--no-wait|--measure]
   inspect <simulator> [--requires push,storekit,universal-links,icloud,widgets]
   shutdown <device>
-  session start [--slim [--keep siri,spotlight,health,home,weather,news,wallpaper]] [--name] <name> <device> [<device>]
+  session start [--slim [--keep siri,spotlight,health,home,weather,news,wallpaper]]
+                [--full-hd] [--cold] [--name] <name> <device> [<device>]
   session list
   session <wait|renew|release|close> <session-id>
   session exec <session-id> -- <command> [args...]
@@ -34,12 +35,14 @@ Usage: devices <command>
 Use the device ID from 'devices list'. Apple coordinates are in points.
 Android coordinates are in pixels. Quote text, labels and URLs in your shell.
 Each session accepts one iOS simulator, one Android emulator, or one of each.
-Use avd:TEMPLATE@PORT to start an Android emulator from an AVD.
+Use avd:TEMPLATE@PORT to start an Android emulator with an isolated copy of the AVD.
+A compatible Quick Boot snapshot loads by default. Add --cold to skip snapshot loading.
+Add --full-hd for 1080x1920 at 480 dpi. Both options require an avd: template.
 If a device is assigned, start requests a separate instance. Use the returned member IDs.
 With --slim, start creates a dedicated iOS 27.0 simulator using the source device type.
 Use --keep to retain selected service groups. On iOS 27.0 build 24A434, slim reduces wallpaper
 prewarming by default. Add wallpaper to --keep to retain it. Close shuts down the dedicated simulator.
-Release ends the agent lease. Close frees the assigned devices without erasing their data.
+Release ends the agent lease. Close frees the assigned devices and removes the session's AVD copy.
 Run 'devices add --help' for device provisioning.
 """
 

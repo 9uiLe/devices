@@ -63,7 +63,7 @@ enum RustCore {
     enum Request: Encodable {
         case run(executable: String, arguments: [String])
         case axe(executable: String, arguments: [String], inputBytes: Int?)
-        case spawn(executable: String, arguments: [String], log: String)
+        case spawn(executable: String, arguments: [String], log: String, avdHome: String?)
         case inventory(adb: String?, simulators: Set<String>, emulators: [String: ManagedDevices.AndroidInstance], reuseAndroidReadiness: Bool)
         case createGroup(name: String, members: [GroupMember])
         case execute(jobs: [Job], adb: String?, axe: String?)

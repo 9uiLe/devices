@@ -104,7 +104,7 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 
 `session start` が返す JSON の `id` を `session_id` に設定します。`session wait` が全台の起動を確認します。`session exec` の実行中はキャンバスの右上に **エージェント使用中** と表示され、終了後も同じセッションでライブ画面を開けます。手動で操作を続ける場合は `session renew` で確保期限を 5 分延長し、作業後は `session release` を実行します。解放後や期限切れの後も、起動している端末のライブ画面を同じセッションで開けます。
 
-端末の割り当ては `session release` や期限切れの後も続きます。作業が完了して端末を次のセッションで再利用するときは `devices session close "$session_id"` を実行します。セッションは一覧から消えます。通常のセッションでは端末を停止しません。軽量セッションでは専用の iOS 端末だけ停止します。どちらも端末のデータは残ります。
+端末の割り当ては `session release` や期限切れの後も続きます。作業が完了して端末を次のセッションで再利用するときは `devices session close "$session_id"` を実行します。セッションは一覧から消えます。既存端末は起動したままです。セッション専用の Android は停止して作業コピーを破棄します。軽量起動した専用の iOS 端末は停止してデータを残します。
 
 `session exec` 内の `devices list` と端末操作は、そのセッションの端末に限定されます。子プロセスには `DEVICES_SESSION_ID` と、割り当てに応じて `DEVICES_IOS_ID`、`DEVICES_ANDROID_ID`、`ANDROID_SERIAL` が渡ります。
 
@@ -130,16 +130,21 @@ iOS 27.0 のビルド `24A434` では、専用端末の壁紙ギャラリーの�
 
 **作業後は `devices session close "$session_id"` を実行してください。** `session release` や端末の再起動だけでは、追加した壁紙設定が残ります。`close` は専用端末を停止し、追加した設定を削除します。手動で停止済みでも `close` が必要です。[計測結果と制約](docs/performance.md#ios-シミュレータの軽量起動)も確認してください。
 
-`avd:` は同じテンプレートの読み取り専用インスタンスを起動します。Android 内ではアプリのインストールとデータ書き込みができ、終了するとその実行の変更は破棄されます。対応する Quick Boot スナップショットがあれば、起動時に読み込みます。[Android Emulator の複数起動](https://developer.android.com/studio/releases/emulator#28-0-16)
+### Android のセッション専用スナップショット
 
-既存の AVD を編集せずに 1080 × 1920、480 dpi で試すには、空きポートで次のように起動します。`--full-hd` はスナップショットを読み込まずに起動します。省略すると AVD の画面設定を使います。すでに起動中の端末の解像度は変わりません。
+停止中の AVD を `avd:テンプレート名@ポート` で指定すると、セッション専用のコピーから起動します。元の AVD に保存済みのアプリやアカウントはすべてのコピーに含まれるので、検証用のテンプレートを使ってください。同じポートが別のセッションや管理中の端末に割り当てられている場合は、空きポートを選びます。
 
 ```sh
-"$cli" add android --avd Pixel_API_32 --port 5558 --full-hd
-"$cli" session start feature-hd android:emulator-5558
+"$cli" session start --full-hd feature-a avd:Pixel_API_32@5558
+"$cli" session wait "$session_id"
+"$cli" session close "$session_id"
 ```
 
-スナップショット復元後に操作できない場合は、対象を `devices shutdown android:emulator-5558` で停止し、`devices add android --avd Pixel_API_32 --port 5558 --cold` でコールド起動します。
+`session_id` には `start` の結果の `id` を使います。通常は保存済みの Quick Boot を使い、スナップショットがなければコールド起動します。`--full-hd` では保存した画面設定が 1080 × 1920、480 dpi の場合だけ復元を試みます。復元後の動作に問題があれば、セッションを閉じてから `session start --cold` で起動し直せます。
+
+`release` 後もアプリの操作やインストールを続けられます。`close` で専用コピー内の変更は失われます。元の AVD やほかのセッションには書き戻しません。[計測結果](docs/performance.md#android-のセッション専用スナップショット)
+
+すでに起動した端末を使う場合は `android:emulator-5558` のように ID を指定します。未割り当ての端末はそのまま使い、別セッションが使用中なら元の AVD から専用コピーを作ります。`devices add android --full-hd` は従来どおりコールド起動です。
 
 独立した iOS データが必要なときは、`devices add ios --name <name> --clone <simulator>` で停止中の管理対象を複製し、返された ID を使います。終了後も不要な端末は `devices shutdown <device>` で停止できます。起動直後に CLI を戻す場合は `devices boot <simulator> --no-wait` を使います。
 

@@ -9,6 +9,7 @@ enum ManagedDevices {
         let avd: String
         var ready = false
         var fullHD: Bool?
+        var sessionID: UUID?
 
         init(pid: Int32, avd: String) throws {
             guard let process = Self.process(pid) else { throw DeviceError("The Android emulator already exited.") }

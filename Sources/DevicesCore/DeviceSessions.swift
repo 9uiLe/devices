@@ -13,6 +13,7 @@ public struct DeviceSession: Codable, Identifiable, Equatable, Sendable {
     public fileprivate(set) var startup: Startup
     public fileprivate(set) var hasAgentCommand: Bool?
     public fileprivate(set) var slim: Slim?
+    fileprivate let ownsAndroidAVD: Bool?
     fileprivate let usesManagedDevices: Bool?
 
     public struct Slim: Codable, Equatable, Sendable {
@@ -117,7 +118,8 @@ public enum DeviceSessions {
         }
     }
 
-    public static func start(name: String, targets: [String], slimKeeping: Set<SimulatorSlim.Group>? = nil) throws -> DeviceSession {
+    public static func start(name: String, targets: [String], slimKeeping: Set<SimulatorSlim.Group>? = nil,
+                             androidFullHD: Bool = false, androidCold: Bool = false) throws -> DeviceSession {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DeviceError("Enter a session name.") }
         let invalidAssignment = DeviceError("A session requires one iOS simulator, one Android emulator, or one of each.")
@@ -125,22 +127,22 @@ public enum DeviceSessions {
         if slimKeeping != nil, !targets.contains(where: { $0.hasPrefix("simulator:") }) {
             throw DeviceError("A slim session requires an iOS simulator.")
         }
+        if (androidFullHD || androidCold) && !targets.contains(where: { $0.hasPrefix("avd:") }) {
+            throw DeviceError("--full-hd and --cold require an avd: template.")
+        }
         let inventory = targets.allSatisfy { $0.hasPrefix("avd:") }
             ? Inventory(devices: [], issues: []) : Devices.inventory()
-        let requested = try targets.map { try Destination($0, inventory: inventory) }
+        let requested = try targets.map { try Destination($0, inventory: inventory, fullHD: androidFullHD) }
         guard DeviceSession.Assignment(requested.map(\.member)) != nil else { throw invalidAssignment }
         let id = UUID()
         defer { notify_post(changeNotification) }
-        if let slimKeeping {
-            return try locked("agent-\(id.uuidString)") {
-                try start(id: id, name: name, requested: requested, slimKeeping: slimKeeping)
-            }
+        return try locked("agent-\(id.uuidString)") {
+            try start(id: id, name: name, requested: requested, slimKeeping: slimKeeping, androidCold: androidCold)
         }
-        return try start(id: id, name: name, requested: requested, slimKeeping: nil)
     }
 
     private static func start(id: UUID, name: String, requested: [Destination],
-                              slimKeeping: Set<SimulatorSlim.Group>?) throws -> DeviceSession {
+                              slimKeeping: Set<SimulatorSlim.Group>?, androidCold: Bool) throws -> DeviceSession {
         let (session, destinations) = try locked("claims") {
             let claimed = Set(try list().flatMap { $0.members.map(\.id) })
             var destinations = requested
@@ -158,14 +160,18 @@ public enum DeviceSessions {
                                     && SimulatorSlim.Wallpaper.canConfigure(dedicated, build: runtimeBuild))
                 } else if claimed.contains(destination.member.id) {
                     destinations[index] = try destination.independentCopy(excluding: claimed)
-                } else if case .template(let device, _) = destination,
-                          try ManagedDevices.runningEmulators()[device.identifier] == nil {
-                    try DeviceCapacity.requireSlot(.android)
+                } else if case .template(let device, _) = destination {
+                    if try ManagedDevices.runningEmulators()[device.identifier] != nil {
+                        destinations[index] = try destination.independentCopy(excluding: claimed)
+                    } else {
+                        try DeviceCapacity.requireSlot(.android)
+                    }
                 }
             }
             let now = Date.now
             let session = DeviceSession(id: id, name: name, members: destinations.map(\.member), createdAt: now,
                                         leaseUntil: now.addingTimeInterval(leaseDuration), startup: .requesting, slim: slim,
+                                        ownsAndroidAVD: destinations.contains(where: \.isTemplate) ? true : nil,
                                         usesManagedDevices: true)
             try save(session)
             return (session, destinations)
@@ -180,7 +186,7 @@ public enum DeviceSessions {
                     let unloaded = try SimulatorSlim.start(dedicated, in: session)
                     results.withLock { $0.unloaded = unloaded }
                 } else {
-                    try destination.start()
+                    try destination.start(session: session.id, cold: androidCold)
                 }
             } catch {
                 results.withLock { $0.failures[index] = "\(session.members[index].name): \(error.localizedDescription)" }
@@ -188,11 +194,9 @@ public enum DeviceSessions {
         }
         let result = results.withLock { $0 }
         var errors = destinations.indices.compactMap { result.failures[$0] }
-        if !errors.isEmpty, session.slim != nil {
-            do { try shutdownSlimSimulator(session) }
-            catch {
-                errors.append("Could not clean up the slim simulator: \(error.localizedDescription)")
-            }
+        if !errors.isEmpty {
+            do { try shutdownDedicatedDevices(session) }
+            catch { errors.append(error.localizedDescription) }
         }
         do {
             return try locked("claims") {
@@ -206,11 +210,9 @@ public enum DeviceSessions {
                 return current
             }
         } catch {
-            if session.slim != nil, errors.isEmpty {
-                do { try shutdownSlimSimulator(session) }
-                catch let cleanup {
-                    throw DeviceError("\(error.localizedDescription)\nCould not clean up the slim simulator: \(cleanup.localizedDescription)")
-                }
+            if errors.isEmpty {
+                do { try shutdownDedicatedDevices(session) }
+                catch let cleanup { throw DeviceError("\(error.localizedDescription)\n\(cleanup.localizedDescription)") }
             }
             throw error
         }
@@ -263,13 +265,13 @@ public enum DeviceSessions {
     public static func closeSession(_ id: UUID) throws -> DeviceSession {
         let closed = try locked("agent-\(id.uuidString)", wait: false) {
             let session = try load(id)
-            if session.slim != nil { try shutdownSlimSimulator(session) }
+            guard session.ownsAndroidAVD == true || session.slim != nil || session.startup != .requesting ||
+                    Date.now.timeIntervalSince(session.createdAt) >= leaseDuration else {
+                throw DeviceError("Wait for the startup request to finish before closing this session.")
+            }
+            try shutdownDedicatedDevices(session)
             return try locked("claims") {
                 var session = try load(id)
-                guard session.slim != nil || session.startup != .requesting ||
-                        Date.now.timeIntervalSince(session.createdAt) >= leaseDuration else {
-                    throw DeviceError("Wait for the startup request to finish before closing this session.")
-                }
                 session.leaseUntil = nil
                 session.closedAt = .now
                 try save(session)
@@ -278,6 +280,39 @@ public enum DeviceSessions {
         }
         notify_post(changeNotification)
         return closed
+    }
+
+    private static func shutdownDedicatedDevices(_ session: DeviceSession) throws {
+        var failures = [String]()
+        if session.ownsAndroidAVD == true {
+            do { try closeAndroid(session) }
+            catch { failures.append("Could not clean up the Android session: \(error.localizedDescription)") }
+        }
+        if session.slim != nil {
+            do { try shutdownSlimSimulator(session) }
+            catch { failures.append("Could not clean up the slim simulator: \(error.localizedDescription)") }
+        }
+        if !failures.isEmpty { throw DeviceError(failures.joined(separator: "\n")) }
+    }
+
+    private static func closeAndroid(_ session: DeviceSession) throws {
+        let instances = try ManagedDevices.runningEmulators().filter { $0.value.sessionID == session.id }
+        guard let member = session.members.first(where: { $0.platform == .android }), instances.count <= 1 else {
+            throw DeviceError("Cannot verify the session emulator.")
+        }
+        if let (serial, instance) = instances.first {
+            guard member.id == "android:" + serial, instance.avd == member.name else {
+                throw DeviceError("The Android session owner changed.")
+            }
+            if instance.isRunning && kill(instance.pid, SIGTERM) != 0 && errno != ESRCH {
+                throw POSIXError(.init(rawValue: errno) ?? .EIO)
+            }
+            let deadline = ContinuousClock.now + .seconds(25)
+            while instance.isRunning && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.1) }
+            guard !instance.isRunning else { throw DeviceError("The session emulator is still shutting down. Retry close.") }
+        }
+        let home = AndroidSessionAVD.directory(for: session.id)
+        if FileManager.default.fileExists(atPath: home.path) { try FileManager.default.removeItem(at: home) }
     }
 
     private static func shutdownSlimSimulator(_ session: DeviceSession) throws {
@@ -360,17 +395,22 @@ public enum DeviceSessions {
         case existing(Device)
         case template(Device, fullHD: Bool)
 
-        init(_ value: String, inventory: Inventory) throws {
+        init(_ value: String, inventory: Inventory, fullHD: Bool) throws {
             if value.hasPrefix("avd:"), let split = value.lastIndex(of: "@") {
                 let name = String(value[value.index(value.startIndex, offsetBy: 4)..<split])
                 let id = "android:emulator-" + value[value.index(after: split)...]
-                self = .template(try Devices.androidBootTarget(id: id, avd: name), fullHD: false)
+                self = .template(try Devices.androidBootTarget(id: id, avd: name), fullHD: fullHD)
             } else {
                 guard let device = inventory.devices.first(where: { $0.id == value }) else {
                     throw DeviceError("Device '\(value)' was not found. Run 'devices list'.")
                 }
                 self = .existing(device)
             }
+        }
+
+        var isTemplate: Bool {
+            if case .template = self { return true }
+            return false
         }
 
         var member: GroupMember {
@@ -387,7 +427,8 @@ public enum DeviceSessions {
                 try DeviceCapacity.requireSlot(.android)
                 let running = try ManagedDevices.runningEmulators()
                 let original = running[device.identifier]
-                let fullHD = original?.avd == device.name && original?.fullHD == true
+                let requestedHD = if case .template(_, let hd) = self { hd } else { false }
+                let fullHD = requestedHD || (original?.avd == device.name && original?.fullHD == true)
                 for port in stride(from: 5554, through: 5682, by: 2) {
                     let serial = "emulator-\(port)"
                     let id = "android:" + serial
@@ -400,13 +441,13 @@ public enum DeviceSessions {
             }
         }
 
-        func start() throws {
+        func start(session: UUID, cold: Bool) throws {
             switch self {
             case .existing(let device):
                 try ManagedDevices.require(device)
                 if device.canBoot { try Devices.boot(device, wait: false) }
             case .template(let device, let fullHD):
-                try Devices.bootAndroid(id: device.id, avd: device.name, fullHD: fullHD)
+                try Devices.bootAndroid(id: device.id, avd: device.name, cold: cold, fullHD: fullHD, session: session)
             }
         }
     }
@@ -556,6 +597,10 @@ public extension Devices {
     }
 
     static func bootAndroid(id: Device.ID, avd: String, cold: Bool = false, fullHD: Bool = false) throws {
+        try bootAndroid(id: id, avd: avd, cold: cold, fullHD: fullHD, session: nil)
+    }
+
+    fileprivate static func bootAndroid(id: Device.ID, avd: String, cold: Bool, fullHD: Bool, session: UUID?) throws {
         let device = try androidBootTarget(id: id, avd: avd)
         let port = String(device.identifier.dropFirst("emulator-".count))
         let emulator = try androidEmulator()
@@ -578,8 +623,10 @@ public extension Devices {
             }
             throw DeviceError("The emulator console did not start. See \(log.path).")
         }
+        let workspace = try session.map { try AndroidSessionAVD.prepare(avd, session: $0, fullHD: fullHD) }
         try DeviceCapacity.withLock(.android) {
             if let current = try ManagedDevices.runningEmulators()[device.identifier] {
+                guard session == nil else { throw DeviceError("Port \(port) is already in use. Choose a free port.") }
                 guard current.avd == avd else { throw DeviceError("Port \(port) already belongs to AVD '\(current.avd)'.") }
                 if fullHD && current.fullHD != true {
                     throw DeviceError("Choose a free port or shut down \(id) before requesting Full HD.")
@@ -601,12 +648,15 @@ public extension Devices {
             if (try? RustCore.call(.run(executable: emulator, arguments: ["-help-share-vid"]))) != nil {
                 arguments.append("-share-vid")
             }
-            if cold || fullHD { arguments.append("-no-snapshot-load") }
+            let restore = workspace?.canRestore ?? !fullHD
+            if cold || !restore { arguments.append("-no-snapshot-load") }
             if fullHD { arguments += ["-skin", "1080x1920", "-prop", "qemu.sf.lcd_density=480"] }
-            let pid: Int32 = try RustCore.decode(.spawn(executable: emulator, arguments: arguments, log: log.path))
+            let pid: Int32 = try RustCore.decode(.spawn(executable: emulator, arguments: arguments,
+                                                      log: log.path, avdHome: workspace?.home.path))
             do {
                 var instance = try ManagedDevices.AndroidInstance(pid: pid, avd: avd)
                 instance.fullHD = fullHD
+                instance.sessionID = session
                 try ManagedDevices.saveEmulator(instance, serial: device.identifier)
                 try waitForConsole(instance, log: log)
             } catch {

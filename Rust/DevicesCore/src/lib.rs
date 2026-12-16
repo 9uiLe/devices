@@ -30,6 +30,8 @@ enum Request {
         executable: String,
         arguments: Vec<String>,
         log: String,
+        #[serde(rename = "avdHome")]
+        avd_home: Option<String>,
     },
     Inventory {
         adb: Option<String>,
@@ -676,6 +678,7 @@ fn dispatch(request: &[u8]) -> Result<Vec<u8>> {
             executable,
             arguments,
             log,
+            avd_home,
         } => {
             let output = OpenOptions::new()
                 .create(true)
@@ -685,7 +688,11 @@ fn dispatch(request: &[u8]) -> Result<Vec<u8>> {
                 .open(log)
                 .map_err(|error| error.to_string())?;
             let stderr = output.try_clone().map_err(|error| error.to_string())?;
-            let child = Command::new(executable)
+            let mut command = Command::new(executable);
+            if let Some(home) = avd_home {
+                command.env("ANDROID_AVD_HOME", home);
+            }
+            let child = command
                 .args(arguments)
                 .process_group(0)
                 .stdin(Stdio::null())
