@@ -7,12 +7,18 @@ func runSession(_ arguments: [String]) throws {
     case "start":
         var values = arguments.dropFirst()
         var slim = false
+        var androidFullHD = false
+        var androidCold = false
         var keeping: Set<SimulatorSlim.Group>?
         while let option = values.first, option.hasPrefix("--"), option != "--name" {
             values = values.dropFirst()
             switch option {
             case "--slim" where !slim:
                 slim = true
+            case "--full-hd" where !androidFullHD:
+                androidFullHD = true
+            case "--cold" where !androidCold:
+                androidCold = true
             case "--keep" where keeping == nil:
                 guard let list = values.first, !list.hasPrefix("--") else {
                     throw CLIError(message: "Provide a comma-separated list of groups after --keep.")
@@ -44,7 +50,10 @@ func runSession(_ arguments: [String]) throws {
         guard !targets.isEmpty else {
             throw CLIError(message: "Specify one device or one of each platform after the session name.")
         }
-        let session = try DeviceSessions.start(name: name, targets: targets, slimKeeping: slim ? keeping ?? [] : nil)
+        let session = try DeviceSessions.start(
+            name: name, targets: targets, slimKeeping: slim ? keeping ?? [] : nil,
+            androidFullHD: androidFullHD, androidCold: androidCold
+        )
         try printJSON(session)
         if case .failed(let errors) = session.startup { throw CLIError(message: errors.joined(separator: "\n")) }
     case "list" where arguments.count == 1:

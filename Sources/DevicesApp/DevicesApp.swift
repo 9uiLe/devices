@@ -614,6 +614,13 @@ private struct DeviceWorkspace: View {
         if device.platform == .android, let adb = Devices.androidExecutable,
            let androidDisplay {
             let source = AndroidImageSurface(probe: PreviewFrameProbe.make(deviceID: device.id, isGroupTile: isGroupTile))
+            let direct = AndroidScreenStream.frames(serial: target.identifier, display: androidDisplay.display,
+                                                    startedAt: androidDisplay.startedAt)
+            for await frame in direct {
+                guard !Task.isCancelled else { return }
+                if let size = source.draw(frame) { preview = .android(source, size) }
+            }
+            guard !Task.isCancelled else { return }
             let shared = AndroidSharedVideo.frames(serial: target.identifier, display: androidDisplay.display,
                                                    startedAt: androidDisplay.startedAt)
             for await frame in shared {
