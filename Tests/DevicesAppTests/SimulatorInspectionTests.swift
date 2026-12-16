@@ -16,7 +16,7 @@ struct SimulatorInspectionTests {
             "com.apple.liveactivitiesd" => disabled
         }
         """
-        let checks = try SimulatorInspection.serviceChecks(jobs: jobs, overrides: overrides)
+        let checks = try SimulatorInspection.Services(jobs: jobs, overrides: overrides).checks
         #expect(checks["push"]?.passes == true)
         #expect(checks["icloud"]?.disabled == ["com.apple.cloudd"])
         #expect(checks["icloud"]?.registered == [])
@@ -28,10 +28,10 @@ struct SimulatorInspectionTests {
 
     @Test func rejectsUnknownServiceOutput() {
         #expect(throws: (any Error).self) {
-            try SimulatorInspection.serviceChecks(jobs: "PID Status Label", overrides: "unavailable")
+            try SimulatorInspection.Services(jobs: "PID Status Label", overrides: "unavailable")
         }
         #expect(throws: (any Error).self) {
-            try SimulatorInspection.serviceChecks(jobs: "", overrides: "disabled services = {}")
+            try SimulatorInspection.Services(jobs: "", overrides: "disabled services = {}")
         }
     }
 }

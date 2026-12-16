@@ -5,9 +5,33 @@ import Foundation
 func runSession(_ arguments: [String]) throws {
     switch arguments.first {
     case "start":
-        let options = arguments.dropFirst()
-        let hasNameFlag = options.first == "--name"
-        let values = hasNameFlag ? options.dropFirst() : options
+        var values = arguments.dropFirst()
+        var slim = false
+        var keeping: Set<SimulatorSlim.Group>?
+        while let option = values.first, option.hasPrefix("--"), option != "--name" {
+            values = values.dropFirst()
+            switch option {
+            case "--slim" where !slim:
+                slim = true
+            case "--keep" where keeping == nil:
+                guard let list = values.first, !list.hasPrefix("--") else {
+                    throw CLIError(message: "Provide a comma-separated list of groups after --keep.")
+                }
+                values = values.dropFirst()
+                let known = SimulatorSlim.Group.allCases.map(\.rawValue).joined(separator: ", ")
+                keeping = Set(try list.split(separator: ",", omittingEmptySubsequences: false).map { name in
+                    guard let group = SimulatorSlim.Group(rawValue: String(name)) else {
+                        throw CLIError(message: "Unknown slim group '\(name)'. Available groups: \(known).")
+                    }
+                    return group
+                })
+            default:
+                throw CLIError(message: "Unexpected session start option '\(option)'.")
+            }
+        }
+        if keeping != nil, !slim { throw CLIError(message: "--keep requires --slim.") }
+        let hasNameFlag = values.first == "--name"
+        if hasNameFlag { values = values.dropFirst() }
         let missingName = CLIError(message: "A session name is required. Use 'devices session start <name> <device> [<device>]'.")
         guard let name = values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
             throw missingName
@@ -20,7 +44,7 @@ func runSession(_ arguments: [String]) throws {
         guard !targets.isEmpty else {
             throw CLIError(message: "Specify one device or one of each platform after the session name.")
         }
-        let session = try DeviceSessions.start(name: name, targets: targets)
+        let session = try DeviceSessions.start(name: name, targets: targets, slimKeeping: slim ? keeping ?? [] : nil)
         try printJSON(session)
         if case .failed(let errors) = session.startup { throw CLIError(message: errors.joined(separator: "\n")) }
     case "list" where arguments.count == 1:

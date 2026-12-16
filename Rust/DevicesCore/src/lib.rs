@@ -315,9 +315,44 @@ fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).into()).collect()
 }
 
+// Xcode 27 ships simctl as a Bash launcher. Run the selected script with its
+// declared interpreter, preserving its framework version and first-launch checks.
+fn simctl_script() -> Option<String> {
+    use std::io::Read;
+
+    let found = Command::new("/usr/bin/xcrun")
+        .args(["--find", "simctl"])
+        .output()
+        .ok()?;
+    if !found.status.success() {
+        return None;
+    }
+    let path = String::from_utf8(found.stdout).ok()?.trim_end().to_string();
+    if !path.starts_with('/') || !path.ends_with("/usr/bin/simctl") {
+        return None;
+    }
+    let mut header = [0; 12];
+    std::fs::File::open(&path)
+        .ok()?
+        .read_exact(&mut header)
+        .ok()?;
+    (header == *b"#!/bin/bash\n").then_some(path)
+}
+
 fn run(executable: &str, arguments: &[String]) -> Result<Vec<u8>> {
-    let output = Command::new(executable)
-        .args(arguments)
+    let mut command = if executable == "/usr/bin/xcrun"
+        && arguments.first().is_some_and(|arg| arg == "simctl")
+        && let Some(script) = simctl_script()
+    {
+        let mut command = Command::new("/bin/bash");
+        command.arg(script).args(&arguments[1..]);
+        command
+    } else {
+        let mut command = Command::new(executable);
+        command.args(arguments);
+        command
+    };
+    let output = command
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("{executable}: {error}"))?;

@@ -143,6 +143,41 @@ fi
         self.assertEqual(self.output("session", "list"), [])
         self.rejected("session", "renew", original, reason="closed")
 
+    def test_slim_start_rejects_invalid_options_before_assigning_devices(self):
+        target = "avd:TestAVD@5554"
+        cases = [
+            (("--keep", "siri"), "--keep requires --slim"),
+            (("--keep", "wallpaper"), "--keep requires --slim"),
+            (("--slim", "--keep", "siri,unknown"), "Unknown slim group 'unknown'"),
+            (("--slim", "--keep", "siri,,home"), "Unknown slim group ''"),
+            (("--slim", "--keep", ""), "Unknown slim group ''"),
+            (("--slim", "--keep", "health", "--keep", "home"), "Unexpected session start option"),
+            (("--slim", "--slim"), "Unexpected session start option"),
+            (("--slim", "--keep", "--name"), "comma-separated list"),
+            (("--slim",), "requires an iOS simulator"),
+            (("--slim", "--keep", "wallpaper"), "requires an iOS simulator"),
+            (("--slim", "--keep", "siri,spotlight,health,home,weather,news", "--name"), "requires an iOS simulator"),
+        ]
+        for options, reason in cases:
+            with self.subTest(options=options):
+                self.rejected("session", "start", *options, "Slim", target, reason=reason)
+        self.assertEqual(self.output("session", "list"), [])
+
+    def test_slim_close_rejects_a_simulator_not_owned_by_the_session(self):
+        session_id = self.saved_session()
+        session_file = self.sessions / f"{session_id}.json"
+        session = json.loads(session_file.read_text())
+        simulator = "simulator:" + str(uuid4()).upper()
+        session["members"] = [{"id": simulator, "name": "Existing iPhone"}]
+        session["slim"] = {"simulatorID": simulator, "keeping": ["siri"], "unloaded": []}
+        for flag in ({}, {"reducesWallpaperWork": True}, {"reducesWallpaperWork": False}):
+            with self.subTest(wallpaper=flag):
+                session["slim"].update(flag)
+                session_file.write_text(json.dumps(session))
+                self.assertEqual(self.output("session", "release", session_id)["slim"], session["slim"])
+                self.rejected("session", "close", session_id, reason="does not own simulator")
+                self.assertEqual([record["id"] for record in self.output("session", "list")], [session_id])
+
     def test_concurrent_claims_use_distinct_ports_and_close_frees_the_original(self):
         # No SDK is installed in this fixture. Capture the assignments saved before boot fails.
         self.env["ANDROID_HOME"] = str(self.sessions / "missing-sdk")

@@ -12,7 +12,19 @@ public struct DeviceSession: Codable, Identifiable, Equatable, Sendable {
     public fileprivate(set) var closedAt: Date?
     public fileprivate(set) var startup: Startup
     public fileprivate(set) var hasAgentCommand: Bool?
+    public fileprivate(set) var slim: Slim?
     fileprivate let usesManagedDevices: Bool?
+
+    public struct Slim: Codable, Equatable, Sendable {
+        public let simulatorID: Device.ID
+        public let keeping: [SimulatorSlim.Group]
+        public let reducesWallpaperWork: Bool?
+        public fileprivate(set) var unloaded: [String]?
+
+        var ownsWallpaperPreference: Bool {
+            reducesWallpaperWork == true && !keeping.contains(.wallpaper)
+        }
+    }
 
     public enum Startup: Codable, Equatable, Sendable {
         case requesting
@@ -105,23 +117,46 @@ public enum DeviceSessions {
         }
     }
 
-    public static func start(name: String, targets: [String]) throws -> DeviceSession {
+    public static func start(name: String, targets: [String], slimKeeping: Set<SimulatorSlim.Group>? = nil) throws -> DeviceSession {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DeviceError("Enter a session name.") }
         let invalidAssignment = DeviceError("A session requires one iOS simulator, one Android emulator, or one of each.")
         guard (1...2).contains(targets.count) else { throw invalidAssignment }
+        if slimKeeping != nil, !targets.contains(where: { $0.hasPrefix("simulator:") }) {
+            throw DeviceError("A slim session requires an iOS simulator.")
+        }
         let inventory = targets.allSatisfy { $0.hasPrefix("avd:") }
             ? Inventory(devices: [], issues: []) : Devices.inventory()
         let requested = try targets.map { try Destination($0, inventory: inventory) }
         guard DeviceSession.Assignment(requested.map(\.member)) != nil else { throw invalidAssignment }
+        let id = UUID()
+        defer { notify_post(changeNotification) }
+        if let slimKeeping {
+            return try locked("agent-\(id.uuidString)") {
+                try start(id: id, name: name, requested: requested, slimKeeping: slimKeeping)
+            }
+        }
+        return try start(id: id, name: name, requested: requested, slimKeeping: nil)
+    }
+
+    private static func start(id: UUID, name: String, requested: [Destination],
+                              slimKeeping: Set<SimulatorSlim.Group>?) throws -> DeviceSession {
         let (session, destinations) = try locked("claims") {
             let claimed = Set(try list().flatMap { $0.members.map(\.id) })
             var destinations = requested
+            var slim: DeviceSession.Slim?
             // Check Android availability before creating a persistent simulator for a pair.
             for platform in [Device.Platform.android, .simulator] {
                 guard let index = requested.firstIndex(where: { $0.member.platform == platform }) else { continue }
                 let destination = requested[index]
-                if claimed.contains(destination.member.id) {
+                if platform == .simulator, let slimKeeping, case .existing(let source) = destination {
+                    let (dedicated, runtimeBuild) = try Devices.newSimulator(like: source, slimSession: id)
+                    destinations[index] = .existing(dedicated)
+                    slim = .init(simulatorID: dedicated.id,
+                                 keeping: SimulatorSlim.Group.allCases.filter(slimKeeping.contains),
+                                 reducesWallpaperWork: !slimKeeping.contains(.wallpaper)
+                                    && SimulatorSlim.Wallpaper.canConfigure(dedicated, build: runtimeBuild))
+                } else if claimed.contains(destination.member.id) {
                     destinations[index] = try destination.independentCopy(excluding: claimed)
                 } else if case .template(let device, _) = destination,
                           try ManagedDevices.runningEmulators()[device.identifier] == nil {
@@ -129,32 +164,56 @@ public enum DeviceSessions {
                 }
             }
             let now = Date.now
-            let session = DeviceSession(id: UUID(), name: name, members: destinations.map(\.member), createdAt: now,
-                                        leaseUntil: now.addingTimeInterval(leaseDuration), startup: .requesting,
+            let session = DeviceSession(id: id, name: name, members: destinations.map(\.member), createdAt: now,
+                                        leaseUntil: now.addingTimeInterval(leaseDuration), startup: .requesting, slim: slim,
                                         usesManagedDevices: true)
             try save(session)
             return (session, destinations)
         }
         notify_post(changeNotification)
 
-        let failures = OSAllocatedUnfairLock(initialState: [Int: String]())
+        let results = OSAllocatedUnfairLock(initialState: (failures: [Int: String](), unloaded: [String]?.none))
         DispatchQueue.concurrentPerform(iterations: destinations.count) { index in
-            do { try destinations[index].start() }
-            catch {
-                failures.withLock { $0[index] = "\(session.members[index].name): \(error.localizedDescription)" }
+            do {
+                let destination = destinations[index]
+                if let slim = session.slim, case .existing(let dedicated) = destination, dedicated.id == slim.simulatorID {
+                    let unloaded = try SimulatorSlim.start(dedicated, in: session)
+                    results.withLock { $0.unloaded = unloaded }
+                } else {
+                    try destination.start()
+                }
+            } catch {
+                results.withLock { $0.failures[index] = "\(session.members[index].name): \(error.localizedDescription)" }
             }
         }
-        let errors = failures.withLock { failures in
-            destinations.indices.compactMap { failures[$0] }
+        let result = results.withLock { $0 }
+        var errors = destinations.indices.compactMap { result.failures[$0] }
+        if !errors.isEmpty, session.slim != nil {
+            do { try shutdownSlimSimulator(session) }
+            catch {
+                errors.append("Could not clean up the slim simulator: \(error.localizedDescription)")
+            }
         }
-        let started = try locked("claims") {
-            var current = try load(session.id)
-            current.startup = errors.isEmpty ? .submitted : .failed(errors)
-            try save(current)
-            return current
+        do {
+            return try locked("claims") {
+                var current = try load(session.id)
+                current.startup = errors.isEmpty ? .submitted : .failed(errors)
+                if current.slim != nil {
+                    current.slim?.unloaded = errors.isEmpty ? result.unloaded : nil
+                    current.leaseUntil = .now.addingTimeInterval(leaseDuration)
+                }
+                try save(current)
+                return current
+            }
+        } catch {
+            if session.slim != nil, errors.isEmpty {
+                do { try shutdownSlimSimulator(session) }
+                catch let cleanup {
+                    throw DeviceError("\(error.localizedDescription)\nCould not clean up the slim simulator: \(cleanup.localizedDescription)")
+                }
+            }
+            throw error
         }
-        notify_post(changeNotification)
-        return started
     }
 
     public static func waitUntilReady(_ id: UUID) throws -> DeviceSession {
@@ -171,7 +230,7 @@ public enum DeviceSessions {
                 if ready.count == session.members.count {
                     let simulators = ready.filter { $0.platform == .simulator }
                     for device in simulators where !verifiedSimulators.contains(device.id) {
-                        try Devices.boot(device)
+                        if session.slim?.simulatorID != device.id { try Devices.boot(device) }
                         if !Devices.inputAvailable(device) || (try? Devices.simulatorInputSize(device)) != nil {
                             verifiedSimulators.insert(device.id)
                         }
@@ -203,9 +262,12 @@ public enum DeviceSessions {
 
     public static func closeSession(_ id: UUID) throws -> DeviceSession {
         let closed = try locked("agent-\(id.uuidString)", wait: false) {
-            try locked("claims") {
+            let session = try load(id)
+            if session.slim != nil { try shutdownSlimSimulator(session) }
+            return try locked("claims") {
                 var session = try load(id)
-                guard session.startup != .requesting || Date.now.timeIntervalSince(session.createdAt) >= leaseDuration else {
+                guard session.slim != nil || session.startup != .requesting ||
+                        Date.now.timeIntervalSince(session.createdAt) >= leaseDuration else {
                     throw DeviceError("Wait for the startup request to finish before closing this session.")
                 }
                 session.leaseUntil = nil
@@ -216,6 +278,17 @@ public enum DeviceSessions {
         }
         notify_post(changeNotification)
         return closed
+    }
+
+    private static func shutdownSlimSimulator(_ session: DeviceSession) throws {
+        guard let slim = session.slim else { return }
+        let name = Devices.slimSimulatorName(session.id)
+        let device = try Devices.parseDeviceID(slim.simulatorID)
+        guard session.usesManagedDevices == true, device.platform == .simulator,
+              session.members.contains(GroupMember(id: device.id, name: name)) else {
+            throw DeviceError("Session \(session.id) does not own simulator '\(slim.simulatorID)'.")
+        }
+        try SimulatorSlim.shutdown(device, name: name, reducesWallpaperWork: slim.ownsWallpaperPreference)
     }
 
     private static func endLease(_ id: UUID) throws -> DeviceSession {
@@ -309,7 +382,7 @@ public enum DeviceSessions {
         func independentCopy(excluding claimed: Set<Device.ID>) throws -> Destination {
             switch self {
             case .existing(let device) where device.platform == .simulator:
-                return .existing(try Devices.newSimulator(like: device))
+                return .existing(try Devices.newSimulator(like: device).device)
             case .existing(let device), .template(let device, _):
                 try DeviceCapacity.requireSlot(.android)
                 let running = try ManagedDevices.runningEmulators()
@@ -348,23 +421,43 @@ public extension Devices {
         return try provisionSimulator(["create", name, type, runtime])
     }
 
-    fileprivate static func newSimulator(like device: Device) throws -> Device {
-        struct Simulators: Decodable {
-            struct Entry: Decodable {
-                let udid: UUID
-                let deviceTypeIdentifier: String?
-            }
-            let devices: [String: [Entry]]
+    private struct SessionSimulators: Decodable {
+        struct Entry: Decodable {
+            let udid: UUID
+            let deviceTypeIdentifier: String?
+            let name: String
+            let isAvailable: Bool?
         }
-        let data = try xcrun(["simctl", "list", "devices", "available", "--json"])
-        let inventory = try JSONDecoder().decode(Simulators.self, from: data)
+        struct Runtime: Decodable {
+            let identifier: String
+            let buildversion: String?
+        }
+        let devices: [String: [Entry]]
+        let runtimes: [Runtime]?
+    }
+
+    static func slimSimulatorName(_ sessionID: UUID) -> String {
+        "Devices-Slim-\(sessionID.uuidString)"
+    }
+
+    fileprivate static func newSimulator(like device: Device, slimSession: UUID? = nil) throws
+        -> (device: Device, runtimeBuild: String?) {
+        let arguments = slimSession == nil ? ["devices", "available", "--json"] : ["--json"]
+        let data = try xcrun(["simctl", "list"] + arguments)
+        let inventory = try JSONDecoder().decode(SessionSimulators.self, from: data)
         for (runtime, devices) in inventory.devices {
             guard let source = devices.first(where: { $0.udid.uuidString == device.identifier }),
+                  slimSession == nil || source.isAvailable == true,
                   let type = source.deviceTypeIdentifier else { continue }
-            let name = "Devices-\(UUID().uuidString.prefix(8))"
+            if slimSession != nil, runtime != SimulatorSlim.runtime {
+                throw DeviceError("Slim sessions require iOS 27.0. The source simulator uses \(runtime).")
+            }
+            let name = slimSession.map(slimSimulatorName) ?? "Devices-\(UUID().uuidString.prefix(8))"
             let id = try createSimulator(name: name, type: type, runtime: runtime)
-            return Device(identifier: try parseDeviceID(id).identifier, name: name, platform: .simulator,
-                          state: "Shutdown", isReady: false)
+            let dedicated = Device(identifier: try parseDeviceID(id).identifier, name: name, platform: .simulator,
+                                   state: "Shutdown", isReady: false)
+            let build = inventory.runtimes?.first { $0.identifier == runtime }?.buildversion
+            return (dedicated, build)
         }
         throw DeviceError("Cannot determine the device type and runtime of \(device.id).")
     }

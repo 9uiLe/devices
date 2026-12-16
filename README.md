@@ -104,9 +104,31 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 
 `session start` が返す JSON の `id` を `session_id` に設定します。`session wait` が全台の起動を確認します。`session exec` の実行中はキャンバスの右上に **エージェント使用中** と表示され、終了後も同じセッションでライブ画面を開けます。手動で操作を続ける場合は `session renew` で確保期限を 5 分延長し、作業後は `session release` を実行します。解放後や期限切れの後も、起動している端末のライブ画面を同じセッションで開けます。
 
-端末の割り当ては `session release` や期限切れの後も続きます。作業が完了して端末を次のセッションで再利用するときは `devices session close "$session_id"` を実行します。セッションは一覧から消えます。端末の停止・初期化は行わないため、再利用時に端末のデータは残ります。
+端末の割り当ては `session release` や期限切れの後も続きます。作業が完了して端末を次のセッションで再利用するときは `devices session close "$session_id"` を実行します。セッションは一覧から消えます。通常のセッションでは端末を停止しません。軽量セッションでは専用の iOS 端末だけ停止します。どちらも端末のデータは残ります。
 
 `session exec` 内の `devices list` と端末操作は、そのセッションの端末に限定されます。子プロセスには `DEVICES_SESSION_ID` と、割り当てに応じて `DEVICES_IOS_ID`、`DEVICES_ANDROID_ID`、`ANDROID_SERIAL` が渡ります。
+
+### iOS のセッションで一部のサービスを停止する（実験的機能）
+
+起動中のメモリ使用量を抑えたい場合は、テストに必要な機能を確認してから `--slim` を指定してください。通常のセッションには影響しません。
+
+iOS 27.0 で `--slim` を指定すると、指定端末の機種と OS を使って専用のシミュレータを 1 台新規作成します。元の端末やアプリのデータはコピーしません。**新規作成のたびに空き枠が 1 台分必要です。** 終了後も専用端末は残り、上限に含まれます。
+
+```sh
+"$cli" session start --slim --keep health,weather feature-a "$ios_id"
+```
+
+この例ではヘルスケアと天気を残します。`--keep` で `siri`、`spotlight`、`health`、`home`（ホームアプリ）、`weather`、`news` を指定できます。指定しなかったグループのサービスは、その起動中だけ停止します。Push、StoreKit、Universal Links、iCloud、ウィジェット、PosterBoard は登録を確認します。配信や課金など、アプリ固有の動作は別途テストしてください。
+
+iOS 27.0 のビルド `24A434` では、専用端末の壁紙ギャラリーの事前描画と更新も抑えます。**壁紙の選択や変更をテストするときは `--keep wallpaper` を指定してください。** ほかのグループとも組み合わせられます。
+
+```sh
+"$cli" session start --slim --keep wallpaper,health,weather feature-b "$ios_id"
+```
+
+`session start` は起動と設定の確認が終わるまで待ちます。`slim.simulatorID` は専用端末、`slim.unloaded` は停止したサービスです。`slim.reducesWallpaperWork` が `true` の場合、専用端末に壁紙の設定を追加します。対応外のビルドや既存の設定がある場合は追加しません。
+
+**作業後は `devices session close "$session_id"` を実行してください。** `session release` や端末の再起動だけでは、追加した壁紙設定が残ります。`close` は専用端末を停止し、追加した設定を削除します。手動で停止済みでも `close` が必要です。[計測結果と制約](docs/performance.md#ios-シミュレータの軽量起動)も確認してください。
 
 `avd:` は同じテンプレートの読み取り専用インスタンスを起動します。Android 内ではアプリのインストールとデータ書き込みができ、終了するとその実行の変更は破棄されます。対応する Quick Boot スナップショットがあれば、起動時に読み込みます。[Android Emulator の複数起動](https://developer.android.com/studio/releases/emulator#28-0-16)
 
