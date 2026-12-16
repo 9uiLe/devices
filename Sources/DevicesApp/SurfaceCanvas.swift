@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import IOSurface
 import MetalKit
@@ -7,6 +8,7 @@ import SwiftUI
 final class SurfaceMailbox: Sendable {
     struct Frame: @unchecked Sendable {
         let surface: IOSurfaceRef
+        let sample: CMSampleBuffer?
 
         var size: CGSize {
             CGSize(width: IOSurfaceGetWidth(surface), height: IOSurfaceGetHeight(surface))
@@ -20,9 +22,17 @@ final class SurfaceMailbox: Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let pool = OSAllocatedUnfairLock(uncheckedState: SimulatorFramePool?.none)
 
     func offer(_ surface: IOSurfaceRef) -> CGSize? {
-        let frame = Frame(surface: surface)
+        let sample = pool.withLockUnchecked { pool in
+            let width = IOSurfaceGetWidth(surface), height = IOSurfaceGetHeight(surface)
+            if pool?.width != width || pool?.height != height {
+                pool = SimulatorFramePool(width: width, height: height)
+            }
+            return pool?.snapshot(surface)
+        }
+        let frame = Frame(surface: surface, sample: sample)
         let (newSize, notify) = state.withLock { state -> (CGSize?, (@Sendable () -> Void)?) in
             let notify = state.latest == nil ? state.frameReady : nil
             state.latest = frame
@@ -75,6 +85,7 @@ final class MetalSurfaceView: MTKView, MTKViewDelegate {
     private let queue: (any MTLCommandQueue)?
     private let imageContext: CIContext?
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)!
+    private let video = AVSampleBufferDisplayLayer()
     private var previousFrame: SurfaceMailbox.Frame?
     private var previousSize = CGSize.zero
 
@@ -90,6 +101,12 @@ final class MetalSurfaceView: MTKView, MTKViewDelegate {
         colorspace = colorSpace
         isPaused = true
         enableSetNeedsDisplay = false
+        video.actions = ["hidden": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        video.videoGravity = .resize
+        video.frame = bounds
+        video.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        video.isHidden = true
+        layer?.addSublayer(video)
         delegate = self
         watchFrames()
     }
@@ -108,6 +125,9 @@ final class MetalSurfaceView: MTKView, MTKViewDelegate {
 
     func stopDrawing() {
         mailbox.onFrame(nil)
+        previousFrame = nil
+        video.sampleBufferRenderer.flush()
+        video.isHidden = true
     }
 
     private func watchFrames() {
@@ -124,6 +144,20 @@ final class MetalSurfaceView: MTKView, MTKViewDelegate {
         let frame = mailbox.take()
         guard frame != nil || drawableSize != previousSize else { return }
         if let frame { previousFrame = frame }
+        let renderer = video.sampleBufferRenderer
+        if let sample = previousFrame?.sample, renderer.status != .failed, renderer.isReadyForMoreMediaData {
+            if frame != nil {
+                video.isHidden = false
+                renderer.enqueue(sample)
+                probe?.submit()
+            }
+            previousSize = drawableSize
+            return
+        }
+        if !video.isHidden {
+            video.isHidden = true
+            renderer.flush()
+        }
         guard let previousFrame, let drawable = currentDrawable, let buffer = queue?.makeCommandBuffer() else { return }
 
         let image = CIImage(ioSurface: previousFrame.surface, options: [.colorSpace: colorSpace])

@@ -4,6 +4,12 @@ import Foundation
 import Testing
 
 struct AndroidVideoTransportTests {
+    private struct Connection {
+        let listener: Int32
+        var peer: Int32 = -1
+        var clientPort: UInt16 = 0
+    }
+
     @Test func rejectsAnUnverifiedLoopbackConnectionBeforeSendingCredentials() throws {
         let listener = socket(AF_INET, SOCK_STREAM, 0)
         try #require(listener >= 0)
@@ -20,17 +26,23 @@ struct AndroidVideoTransportTests {
         }
         try #require(listening)
         let port = UInt16(bigEndian: address.sin_port)
-        var checked: UInt16 = 0
-        AndroidVideoStream(port, "private-test-token", [0, 0, 0, 0, 0], 5, &checked,
+        try #require(fcntl(listener, F_SETFL, O_NONBLOCK) == 0)
+        var connection = Connection(listener: listener)
+        AndroidVideoStream(port, "private-test-token", [0, 0, 0, 0, 0], 5, &connection,
             { context, clientPort in
-                context.storeBytes(of: clientPort, as: UInt16.self)
+                // Accept before the client rejects the connection. A closed socket
+                // may disappear from the listen queue on macOS.
+                let state = context.assumingMemoryBound(to: Connection.self)
+                state.pointee.clientPort = clientPort
+                var fd = pollfd(fd: state.pointee.listener, events: Int16(POLLIN), revents: 0)
+                guard poll(&fd, 1, 1000) > 0 else { return false }
+                state.pointee.peer = accept(state.pointee.listener, nil, nil)
                 return false
             }, { _, _, _ in false }, { _ in false })
-        try #require(checked > 0)
-        try #require(fcntl(listener, F_SETFL, O_NONBLOCK) == 0)
-        let peer = accept(listener, nil, nil)
+        let peer = connection.peer
         try #require(peer >= 0)
         defer { close(peer) }
+        try #require(connection.clientPort > 0)
         var bytes = [UInt8](repeating: 0, count: 4096)
         let count = recv(peer, &bytes, bytes.count, MSG_DONTWAIT)
         #expect(count <= 0)
