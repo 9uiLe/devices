@@ -1,10 +1,16 @@
 # 端末グループの構成
 
-CLI と SwiftUI は [DevicesCore](../Sources/DevicesCore/Devices.swift) を共有します。Swift 側でセッションの確保とネイティブ API のライフサイクルを扱い、[Rust Core](../Rust/DevicesCore/src/lib.rs) に端末の検出・照合と操作の実行を渡します。制御は C ABI 経由で、ライブ映像は [iOS の IOSurface と Metal、Android の共有メモリと CALayer](../Sources/DevicesApp/SurfaceCanvas.swift) で処理します。ライブ映像を制御リクエストから分離すると、端末の操作にフレームの転送を伴いません。
+CLI と SwiftUI は [DevicesCore](../Sources/DevicesCore/Devices.swift) を共有します。Swift 側でセッションの確保とネイティブ API のライフサイクルを扱い、[Rust Core](../Rust/DevicesCore/src/lib.rs) に端末の検出・照合と操作の実行を渡します。制御は C ABI 経由で、ライブ映像は [iOS の IOSurface とビデオレイヤー、Android の共有メモリと CALayer](../Sources/DevicesApp/SurfaceCanvas.swift) で処理します。ライブ映像を制御リクエストから分離すると、端末の操作にフレームの転送を伴いません。
 
 ## 操作と端末の照合
 
 Android は同じポートを別の AVD が再利用できます。ポートから得た ID と AVD 名を照合し、前の端末に対する操作やプレビューを別の端末に引き継がないようにします。準備済みの操作と実行結果を型にする方針は [Decision Contract Architecture](https://github.com/9uiLe/decision-cntract-architecture) に沿っています。実行後に失敗した操作は端末の状態を変えている場合があるため、自動再送しません。 [照合と実行](../Rust/DevicesCore/src/lib.rs)
+
+## iOS のライブ映像
+
+CoreSimulator は同じ IOSurface を更新します。[SimulatorFramePool](../Sources/DevicesApp/SimulatorFramePool.swift) は描画用に BGRA 画像を原寸でコピーし、読み取り前後の更新番号が異なる場合は一度読み直します。画面サイズが変わるとフレームのプールを作り直します。プールは端末のプレビューごとに最大 5 枚で、描画待ちの画像は最新の 1 枚です。
+
+[SurfaceCanvas](../Sources/DevicesApp/SurfaceCanvas.swift) は AVSampleBufferDisplayLayer に再生時刻待ちを省くよう指定します。タッチの開始・終了で画面同期を切り替えません。非対応形式、コピー失敗、ビデオレイヤーの混雑時には従来の Metal 描画を使います。[画面合成までの計測](performance.md#ios-の画面同期を維持した操作応答)も参照してください。
 
 ## Android のライブ映像
 

@@ -26,7 +26,7 @@ Xcode 27（ビルド `27A266a`）と iOS 27.0 ランタイム（`24A434`）は A
 
 ドラッグ中は、iOS では SimulatorKit、Android ではエミュレータのローカルコンソールに座標を送ります。Android で画面サイズが上書きされている場合やコンソールが使えない場合は、接続を維持した ADB シェルを使います。どちらの OS でもライブ入力が使えない場合は、ボタンを離してからタップやスワイプを送ります。
 
-iOS のミラーは CoreSimulator の描画バッファを Metal に渡します。タップとドラッグは映像上の位置を SimulatorKit に直接送ります。文字入力、UI ツリー取得、SimulatorKit が使えない場合の座標取得と入力には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
+iOS のミラーは画面同期を保ったまま、CoreSimulator の映像をフレーム単位で表示します。映像の形式が合わない場合や表示処理が追いつかない場合は、従来の Metal 描画を使います。タップとドラッグは映像上の位置を SimulatorKit に直接送ります。文字入力、UI ツリー取得、SimulatorKit が使えない場合の座標取得と入力には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
 
 AXe が応答しないときは、対象の操作だけを中断し、次の操作を受け付けます。端末側で入力がすでに反映されている場合があるため、自動再送はしません。再操作の前に画面を確認してください。AXe の映像が途切れた場合は、スクリーンショットの定期更新に切り替わります。[操作ごとの待ち時間](docs/architecture.md#axe-の応答待ち)も参照してください。
 

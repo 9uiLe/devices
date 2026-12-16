@@ -50,4 +50,4 @@ python3 scripts/e2e-group.py --cli .build/release/devices \
 python3 scripts/report-preview-frames.py .build/preview-frames.jsonl
 ```
 
-フレーム計測は iOS の Metal への描画送信と Android の CALayer への新規フレーム設定を数える。ディスプレイの実測表示やタッチから画面反映までの時間とは計測点が異なる。
+フレーム計測は iOS のビデオレイヤーまたは Metal への描画送信と Android の CALayer への新規フレーム設定を数える。ディスプレイの実測表示やタッチから画面反映までの時間とは計測点が異なる。
