@@ -41,7 +41,7 @@ struct SimulatorAutomationTests {
                 try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
                 try Data(#"{"value":"stale"}"#.utf8).write(to: stale.appending(path: "response.json"))
                 let directory = replacement.directory
-                DispatchQueue.global().async {
+                Thread.detachNewThread {
                     let next = directory.appending(path: "next")
                     let deadline = ProcessInfo.processInfo.systemUptime + 2
                     while ProcessInfo.processInfo.systemUptime < deadline {

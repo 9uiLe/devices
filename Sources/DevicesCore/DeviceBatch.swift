@@ -36,7 +36,7 @@ enum DeviceBatch {
         let jobs = members.map { member in Result { try prepare(member) } }
         let origin = DispatchTime.now().uptimeNanoseconds
         let receipts = OSAllocatedUnfairLock(initialState: [Int: OperationReceipt]())
-        DispatchQueue.concurrentPerform(iterations: members.count) { index in
+        @Sendable func executeJob(_ index: Int) {
             let member = members[index]
             let receipt: OperationReceipt
             switch jobs[index] {
@@ -59,6 +59,17 @@ enum DeviceBatch {
             }
             receipts.withLock { $0[index] = receipt }
         }
+        // A blocking device must not occupy the only worker available to concurrentPerform.
+        let pending = DispatchGroup()
+        for index in members.indices.dropFirst() {
+            pending.enter()
+            Thread.detachNewThread {
+                defer { pending.leave() }
+                executeJob(index)
+            }
+        }
+        executeJob(0)
+        pending.wait()
         return receipts.withLock { receipts in members.indices.map { receipts[$0]! } }
     }
 

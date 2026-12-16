@@ -157,13 +157,20 @@ public enum SimulatorAutomation {
 
     private static func runnerResources() throws -> URL {
         // A CLI copied without its resource bundle should report an error instead of trapping in Bundle.module.
-        let roots = [Bundle.main.resourceURL, Bundle.main.bundleURL, Bundle(for: ResourceLocator.self).resourceURL]
+        let host = Bundle(for: ResourceLocator.self)
+        let roots = [Bundle.main.resourceURL, Bundle.main.bundleURL, host.resourceURL,
+                     host.bundleURL.deletingLastPathComponent()]
         for root in roots.compactMap({ $0 }) {
             let url = root.appending(path: "Devices_DevicesCore.bundle", directoryHint: .isDirectory)
             if let resource = Bundle(url: url)?.url(forResource: "SimulatorRunner", withExtension: nil) {
                 return resource
             }
         }
+        #if DEBUG
+        if let resource = Bundle.module.url(forResource: "SimulatorRunner", withExtension: nil) {
+            return resource
+        }
+        #endif
         throw DeviceError("Simulator automation resources are missing. Copy Devices_DevicesCore.bundle alongside devices.")
     }
 
