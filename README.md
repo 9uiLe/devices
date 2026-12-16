@@ -28,7 +28,7 @@ Xcode 27（ビルド `27A266a`）と iOS 27.0 ランタイム（`24A434`）は A
 
 iOS のミラーは CoreSimulator の描画バッファを Metal に渡します。操作座標の取得、文字入力、UI ツリー取得、従来方式での入力には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
 
-Android のライブ映像は非圧縮 RGB フレームを受信します。長辺は単体表示で最大 1280 px、ペア表示で最大 960 px です。PNG 保存には端末の解像度を使います。ライブ経路が失敗した場合はスクリーンショットを定期取得します。性能と再現手順は [単体表示の計測](docs/performance.md) と [4 台の計測](docs/multi-device-performance.md) を参照してください。
+Devices から起動した Android は、エミュレータの共有メモリから単体・ペアともに原寸の映像を受け取ります。共有メモリに対応していない場合や端末の表示サイズが一致しない場合は、ADB 経由で長辺を単体表示で最大 1280 px、ペア表示で最大 960 px に縮小します。PNG 保存には端末の解像度を使います。ライブ経路が失敗した場合はスクリーンショットを定期取得します。性能と再現手順は [単体表示の計測](docs/performance.md) と [4 台の計測](docs/multi-device-performance.md) を参照してください。
 
 ## CLI で端末を指定する
 
@@ -107,6 +107,13 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 `session exec` 内の `devices list` と端末操作は、そのセッションの端末に限定されます。子プロセスには `DEVICES_SESSION_ID` と、割り当てに応じて `DEVICES_IOS_ID`、`DEVICES_ANDROID_ID`、`ANDROID_SERIAL` が渡ります。
 
 `avd:` は同じテンプレートの読み取り専用インスタンスを起動します。Android 内ではアプリのインストールとデータ書き込みができ、終了するとその実行の変更は破棄されます。対応する Quick Boot スナップショットがあれば、起動時に読み込みます。[Android Emulator の複数起動](https://developer.android.com/studio/releases/emulator#28-0-16)
+
+既存の AVD を編集せずに 1080 × 1920、480 dpi で試すには、空きポートで次のように起動します。`--full-hd` はスナップショットを読み込まずに起動します。省略すると AVD の画面設定を使います。すでに起動中の端末の解像度は変わりません。
+
+```sh
+"$cli" add android --avd Pixel_API_32 --port 5558 --full-hd
+"$cli" session start feature-hd android:emulator-5558
+```
 
 スナップショット復元後に操作できない場合は、対象を `devices shutdown android:emulator-5558` で停止し、`devices add android --avd Pixel_API_32 --port 5558 --cold` でコールド起動します。
 

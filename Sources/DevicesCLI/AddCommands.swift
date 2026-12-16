@@ -3,10 +3,11 @@ import Foundation
 
 private let addHelp = """
 Usage: devices add ios --name <name> (--device-type <type> --runtime <ios-runtime> | --clone <simulator>)
-       devices add android --avd <template> --port <port> [--cold]
+       devices add android --avd <template> --port <port> [--cold] [--full-hd]
        devices add both --name <name> (--device-type <type> --runtime <ios-runtime> | --clone <simulator>)
-                       --avd <template> --port <port> [--cold]
+                       --avd <template> --port <port> [--cold] [--full-hd]
 
+Use --full-hd for a 1080x1920, 480 dpi Android instance without editing the AVD.
 Waits for the selected devices to boot and returns their IDs as JSON.
 """
 
@@ -20,6 +21,7 @@ private struct AddRequest {
         let id: Device.ID
         let avd: String
         let cold: Bool
+        let fullHD: Bool
     }
 
     let ios: (name: String, source: IOSSource)?
@@ -31,14 +33,14 @@ private struct AddRequest {
         }
         var allowed: Set<String> = []
         if mode != "android" { allowed.formUnion(["--name", "--device-type", "--runtime", "--clone"]) }
-        if mode != "ios" { allowed.formUnion(["--avd", "--port", "--cold"]) }
+        if mode != "ios" { allowed.formUnion(["--avd", "--port", "--cold", "--full-hd"]) }
         var options: [String: String] = [:]
         var remaining = arguments.dropFirst().makeIterator()
         while let option = remaining.next() {
             guard allowed.contains(option), options[option] == nil else {
                 throw CLIError(message: "Unexpected or repeated option '\(option)'. Run 'devices add --help'.")
             }
-            if option == "--cold" {
+            if option == "--cold" || option == "--full-hd" {
                 options[option] = ""
             } else {
                 guard let value = remaining.next(), !value.isEmpty, !value.hasPrefix("-") else {
@@ -75,7 +77,8 @@ private struct AddRequest {
                   (5554...5682).contains(port), port.isMultiple(of: 2) else {
                 throw CLIError(message: "Use '--avd <template> --port <port>' with an even port from 5554 to 5682.")
             }
-            android = AndroidTarget(id: "android:emulator-\(port)", avd: template, cold: options["--cold"] != nil)
+            android = AndroidTarget(id: "android:emulator-\(port)", avd: template,
+                                    cold: options["--cold"] != nil, fullHD: options["--full-hd"] != nil)
         }
     }
 }
@@ -95,7 +98,7 @@ func runAdd(_ arguments: [String]) throws {
     var added = AddedDevices()
     do {
         if let android = request.android {
-            try Devices.bootAndroid(id: android.id, avd: android.avd, cold: android.cold)
+            try Devices.bootAndroid(id: android.id, avd: android.avd, cold: android.cold, fullHD: android.fullHD)
             added.android = android.id
         }
         if let ios = request.ios {

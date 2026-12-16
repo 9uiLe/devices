@@ -21,7 +21,7 @@ enum AndroidFrames {
     static func open(
         serial: String, executable: URL, displaySize: CGSize? = nil, maximumLongEdge: Int? = singleLongEdge
     ) throws -> AsyncThrowingStream<CGImage, any Error> {
-        let displaySize = try displaySize ?? Self.displaySize(serial: serial, executable: executable)
+        let displaySize = try displaySize ?? Self.display(serial: serial, executable: executable).size
         let (width, height) = frameSize(displaySize, maximumLongEdge: maximumLongEdge)
         let process = Process()
         let lifetime = Pipe()
@@ -77,7 +77,12 @@ enum AndroidFrames {
         }
     }
 
-    static func displaySize(serial: String, executable: URL) throws -> CGSize {
+    struct Display: Equatable, Sendable {
+        let size: CGSize
+        let rotation: Int?
+    }
+
+    static func display(serial: String, executable: URL) throws -> Display {
         let display = try query(
             ["dumpsys", "window", "displays"], serial: serial, executable: executable
         )
@@ -88,7 +93,8 @@ enum AndroidFrames {
            let width = frame.first(where: { $0.hasPrefix("w=") }).flatMap({ Int($0.dropFirst(2)) }),
            let height = frame.first(where: { $0.hasPrefix("h=") }).flatMap({ Int($0.dropFirst(2)) }),
            width > 0, height > 0 {
-            return CGSize(width: width, height: height)
+            let rotation = frame.first(where: { $0.hasPrefix("r=") }).flatMap { Int($0.dropFirst(2)) }
+            return Display(size: CGSize(width: width, height: height), rotation: rotation)
         }
 
         let size = try query(["wm", "size"], serial: serial, executable: executable)
@@ -101,7 +107,7 @@ enum AndroidFrames {
               width > 0, height > 0 else {
             throw StreamError.displaySize
         }
-        return CGSize(width: width, height: height)
+        return Display(size: CGSize(width: width, height: height), rotation: nil)
     }
 
     private static func query(

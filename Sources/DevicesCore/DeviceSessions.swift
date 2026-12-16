@@ -285,13 +285,13 @@ public enum DeviceSessions {
 
     private enum Destination: Sendable {
         case existing(Device)
-        case template(Device, String)
+        case template(Device, fullHD: Bool)
 
         init(_ value: String, inventory: Inventory) throws {
             if value.hasPrefix("avd:"), let split = value.lastIndex(of: "@") {
                 let name = String(value[value.index(value.startIndex, offsetBy: 4)..<split])
                 let id = "android:emulator-" + value[value.index(after: split)...]
-                self = .template(try Devices.androidBootTarget(id: id, avd: name), name)
+                self = .template(try Devices.androidBootTarget(id: id, avd: name), fullHD: false)
             } else {
                 guard let device = inventory.devices.first(where: { $0.id == value }) else {
                     throw DeviceError("Device '\(value)' was not found. Run 'devices list'.")
@@ -313,12 +313,15 @@ public enum DeviceSessions {
             case .existing(let device), .template(let device, _):
                 try DeviceCapacity.requireSlot(.android)
                 let running = try ManagedDevices.runningEmulators()
+                let original = running[device.identifier]
+                let fullHD = original?.avd == device.name && original?.fullHD == true
                 for port in stride(from: 5554, through: 5682, by: 2) {
                     let serial = "emulator-\(port)"
                     let id = "android:" + serial
                     guard !claimed.contains(id), running[serial] == nil,
                           !Devices.portInUse(String(port)), !Devices.portInUse(String(port + 1)) else { continue }
-                    return .template(try Devices.androidBootTarget(id: id, avd: device.name), device.name)
+                    return .template(try Devices.androidBootTarget(id: id, avd: device.name),
+                                     fullHD: fullHD)
                 }
                 throw DeviceError("No free Android emulator port pair remains.")
             }
@@ -329,8 +332,8 @@ public enum DeviceSessions {
             case .existing(let device):
                 try ManagedDevices.require(device)
                 if device.canBoot { try Devices.boot(device, wait: false) }
-            case .template(let device, let name):
-                try Devices.bootAndroid(id: device.id, avd: name)
+            case .template(let device, let fullHD):
+                try Devices.bootAndroid(id: device.id, avd: device.name, fullHD: fullHD)
             }
         }
     }
@@ -450,7 +453,16 @@ public extension Devices {
         return output?.isEmpty == false
     }
 
-    static func bootAndroid(id: Device.ID, avd: String, cold: Bool = false) throws {
+    static func androidStartMicros(_ device: Device) throws -> UInt64 {
+        guard device.platform == .android,
+              let instance = try ManagedDevices.runningEmulators()[device.identifier],
+              instance.ready, instance.ownsConsole(device.identifier) else {
+            throw DeviceError("The Android emulator is no longer running.")
+        }
+        return instance.startSeconds * 1_000_000 + instance.startMicroseconds
+    }
+
+    static func bootAndroid(id: Device.ID, avd: String, cold: Bool = false, fullHD: Bool = false) throws {
         let device = try androidBootTarget(id: id, avd: avd)
         let port = String(device.identifier.dropFirst("emulator-".count))
         let emulator = try androidEmulator()
@@ -476,6 +488,9 @@ public extension Devices {
         try DeviceCapacity.withLock(.android) {
             if let current = try ManagedDevices.runningEmulators()[device.identifier] {
                 guard current.avd == avd else { throw DeviceError("Port \(port) already belongs to AVD '\(current.avd)'.") }
+                if fullHD && current.fullHD != true {
+                    throw DeviceError("Choose a free port or shut down \(id) before requesting Full HD.")
+                }
                 if cold { throw DeviceError("Shut down \(id) before requesting a cold boot.") }
                 if !current.ready || !current.ownsConsole(device.identifier) {
                     try waitForConsole(current, log: DeviceSessions.bootLog(device.identifier))
@@ -488,12 +503,17 @@ public extension Devices {
                 throw DeviceError("AVD '\(avd)' was not found. Run 'devices avds'.")
             }
             let log = try DeviceSessions.bootLog(device.identifier)
-            let pid: Int32 = try RustCore.decode(.spawn(executable: emulator, arguments: [
-                "-avd", avd, "-port", port, "-no-window", "-no-audio", "-gpu", "host",
-                "-read-only", "-no-snapshot-save",
-            ] + (cold ? ["-no-snapshot-load"] : []), log: log.path))
+            var arguments = ["-avd", avd, "-port", port, "-no-window", "-no-audio", "-gpu", "host",
+                             "-read-only", "-no-snapshot-save"]
+            if (try? RustCore.call(.run(executable: emulator, arguments: ["-help-share-vid"]))) != nil {
+                arguments.append("-share-vid")
+            }
+            if cold || fullHD { arguments.append("-no-snapshot-load") }
+            if fullHD { arguments += ["-skin", "1080x1920", "-prop", "qemu.sf.lcd_density=480"] }
+            let pid: Int32 = try RustCore.decode(.spawn(executable: emulator, arguments: arguments, log: log.path))
             do {
-                let instance = try ManagedDevices.AndroidInstance(pid: pid, avd: avd)
+                var instance = try ManagedDevices.AndroidInstance(pid: pid, avd: avd)
+                instance.fullHD = fullHD
                 try ManagedDevices.saveEmulator(instance, serial: device.identifier)
                 try waitForConsole(instance, log: log)
             } catch {

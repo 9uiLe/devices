@@ -300,7 +300,7 @@ private struct DeviceWorkspace: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var preview = Preview.waiting
     @State private var inputSize: CGSize?
-    @State private var androidDisplaySize: CGSize?
+    @State private var androidDisplay: AndroidPreview?
     @State private var text = ""
     @State private var showsTextEntry = false
     @FocusState private var textEntryFocused: Bool
@@ -321,7 +321,7 @@ private struct DeviceWorkspace: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(previewBackground)
             .task(id: device.isReady) { await watchAndroidDisplay() }
-            .task(id: PreviewTarget(ready: device.isReady, androidDisplay: androidDisplaySize)) {
+            .task(id: PreviewTarget(ready: device.isReady, androidDisplay: androidDisplay)) {
                 await updatePreview()
             }
             .task(id: inputSize) {
@@ -576,13 +576,15 @@ private struct DeviceWorkspace: View {
 
     private func watchAndroidDisplay() async {
         guard device.platform == .android, device.isReady, let adb = Devices.androidExecutable else { return }
-        let id = device.id
+        let target = device
         while !Task.isCancelled {
-            let size = await Task.detached {
-                try? AndroidFrames.displaySize(serial: Devices.operationTarget(id).identifier, executable: adb)
+            let current = await Task.detached { () -> AndroidPreview? in
+                guard let start = try? Devices.androidStartMicros(target),
+                      let display = try? AndroidFrames.display(serial: target.identifier, executable: adb) else { return nil }
+                return AndroidPreview(display: display, startedAt: start)
             }.value
             guard !Task.isCancelled else { return }
-            if let size, size != androidDisplaySize { androidDisplaySize = size }
+            if current != androidDisplay { androidDisplay = current }
             try? await Task.sleep(for: .seconds(3))
         }
     }
@@ -594,7 +596,7 @@ private struct DeviceWorkspace: View {
         let target = device
         let updateInputSize = Task {
             if target.platform == .android {
-                inputSize = androidDisplaySize
+                inputSize = androidDisplay?.display.size
                 return
             }
             guard Devices.inputAvailable(target) else { return }
@@ -622,14 +624,20 @@ private struct DeviceWorkspace: View {
         }
 
         if device.platform == .android, let adb = Devices.androidExecutable,
-           let dimensions = androidDisplaySize {
+           let androidDisplay {
             let source = AndroidImageSurface(probe: PreviewFrameProbe.make(deviceID: device.id, isGroupTile: isGroupTile))
+            let shared = AndroidSharedVideo.frames(serial: target.identifier, display: androidDisplay.display,
+                                                   startedAt: androidDisplay.startedAt)
+            for await frame in shared {
+                guard !Task.isCancelled else { return }
+                if let size = source.draw(frame) { preview = .android(source, size) }
+            }
             var consecutiveFailures = 0
             while !Task.isCancelled {
                 do {
                     let target = try Devices.operationTarget(device.id)
                     let frames = try AndroidFrames.open(
-                        serial: target.identifier, executable: adb, displaySize: dimensions,
+                        serial: target.identifier, executable: adb, displaySize: androidDisplay.display.size,
                         maximumLongEdge: isGroupTile ? AndroidFrames.groupLongEdge : AndroidFrames.singleLongEdge
                     )
                     for try await frame in frames {
@@ -766,9 +774,14 @@ private struct PreviewBezel: View {
     }
 }
 
+private struct AndroidPreview: Equatable, Sendable {
+    let display: AndroidFrames.Display
+    let startedAt: UInt64
+}
+
 private struct PreviewTarget: Equatable {
     let ready: Bool
-    let androidDisplay: CGSize?
+    let androidDisplay: AndroidPreview?
 }
 
 private enum Preview {
