@@ -1,3 +1,4 @@
+import DevicesVideo
 import AVFoundation
 import CoreImage
 import IOSurface

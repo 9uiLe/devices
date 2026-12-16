@@ -1,3 +1,4 @@
+@testable import DevicesVideo
 import CoreGraphics
 import Foundation
 import Testing

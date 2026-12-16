@@ -3,13 +3,13 @@ import CoreVideo
 import IOSurface
 import QuartzCore
 
-struct SimulatorFramePool {
-    let width: Int
-    let height: Int
+package struct SimulatorFramePool {
+    package let width: Int
+    package let height: Int
     private let pool: CVPixelBufferPool
     private var format: CMVideoFormatDescription?
 
-    init?(width: Int, height: Int) {
+    package init?(width: Int, height: Int) {
         let attributes: [CFString: Any] = [
             kCVPixelBufferWidthKey: width,
             kCVPixelBufferHeightKey: height,
@@ -24,7 +24,7 @@ struct SimulatorFramePool {
         self.height = height
     }
 
-    mutating func snapshot(_ surface: IOSurfaceRef) -> CMSampleBuffer? {
+    package mutating func snapshot(_ surface: IOSurfaceRef) -> CMSampleBuffer? {
         guard IOSurfaceGetPixelFormat(surface) == kCVPixelFormatType_32BGRA,
               IOSurfaceGetWidth(surface) == width, IOSurfaceGetHeight(surface) == height else { return nil }
         var buffer: CVPixelBuffer?

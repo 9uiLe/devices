@@ -379,6 +379,27 @@ while [ ! -f finish ]; do sleep 0.05; done
                 fcntl.flock(manual, fcntl.LOCK_UN)
                 self.stop_session_command(process)
 
+    def test_e2e_sync_is_private_and_recording_never_replaces_an_existing_file(self):
+        target = self.saved_session()
+        prefix = ("session", "e2e", target)
+        script = 'test -d "$DEVICES_E2E_SYNC" && printf %s "$DEVICES_E2E_SYNC"'
+        paths = []
+        for _ in range(2):
+            result = self.cli(*prefix, "--", "/bin/sh", "-c", script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout)
+            self.assertFalse(Path(result.stdout).exists())
+            paths.append(result.stdout)
+        self.assertNotEqual(*paths)
+        existing = self.sessions / "existing.mp4"
+        existing.write_bytes(b"previous")
+        marker = self.sessions / "must-not-start"
+        for output in (existing, self.sessions / "bad.mov"):
+            self.rejected(*prefix, "--record", output, "--", "/usr/bin/touch", marker, reason="new .mp4")
+        self.assertEqual(existing.read_bytes(), b"previous")
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.session_record(target).get("hasE2ECommand"))
+
     def test_e2e_releases_locks_on_failure_and_cancellation(self):
         target = self.saved_session()
         prefix = ("session", "e2e", target, "--")

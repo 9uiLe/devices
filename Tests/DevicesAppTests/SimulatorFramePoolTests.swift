@@ -1,3 +1,4 @@
+@testable import DevicesVideo
 import CoreMedia
 import CoreVideo
 import IOSurface

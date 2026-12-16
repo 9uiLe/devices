@@ -1,3 +1,4 @@
+@testable import DevicesVideo
 import Foundation
 import Testing
 @testable import DevicesApp

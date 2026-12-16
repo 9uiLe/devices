@@ -1,5 +1,6 @@
 import Darwin
 import DevicesCore
+import DevicesVideo
 import Foundation
 import os
 
@@ -63,16 +64,26 @@ func runSession(_ arguments: [String]) throws {
         guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Provide a session ID.") }
         try printJSON(DeviceSessions.waitUntilReady(id))
     case "exec", "e2e":
-        guard arguments.count >= 4, arguments[2] == "--" else {
-            throw CLIError(message: "Use 'devices session \(arguments[0]) <session-id> -- <command> [args...]'.")
+        let e2e = arguments[0] == "e2e"
+        let record = e2e && arguments.count >= 4 && arguments[2] == "--record"
+        let separator = record ? 4 : 2
+        guard arguments.count > separator + 1, arguments[separator] == "--" else {
+            let option = e2e ? " [--record <canvas.mp4>]" : ""
+            throw CLIError(message: "Use 'devices session \(arguments[0]) <session-id>\(option) -- <command> [args...]'.")
         }
-        guard let id = UUID(uuidString: arguments[1]), !arguments[3].hasPrefix("-"), !arguments[3].contains("=") else {
+        let command = Array(arguments.dropFirst(separator + 1))
+        guard let id = UUID(uuidString: arguments[1]), !command[0].hasPrefix("-"), !command[0].contains("=") else {
             throw CLIError(message: "Enter a session ID and a command to run.")
         }
-        let e2e = arguments[0] == "e2e"
         let status = try withSessionCommandSignals(e2e: e2e) { signals in
             let run: (DeviceSession) throws -> Int32 = { session in
-                try runSessionCommand(Array(arguments.dropFirst(3)), session: session, signals: signals, e2e: e2e)
+                func launch() throws -> Int32 {
+                    try runSessionCommand(command, session: session, signals: signals, e2e: e2e)
+                }
+                guard record else { return try launch() }
+                return try CanvasRecording.record(session: session, to: URL(filePath: arguments[3]), cancelled: {
+                    signals.withLock { $0.received != nil }
+                }, run: launch)
             }
             if !e2e { return try DeviceSessions.withAgent(id, run) }
             do {
@@ -151,6 +162,13 @@ private func runSessionCommand(
     let android = session.members.first { $0.platform == .android }?.id
     environment["DEVICES_ANDROID_ID"] = android
     environment["ANDROID_SERIAL"] = android.map { String($0.dropFirst("android:".count)) }
+    let syncDirectory = FileManager.default.temporaryDirectory.appending(path: "devices-e2e-" + UUID().uuidString)
+    if e2e {
+        try FileManager.default.createDirectory(at: syncDirectory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        environment["DEVICES_E2E_SYNC"] = syncDirectory.path
+    }
+    defer { if e2e { try? FileManager.default.removeItem(at: syncDirectory) } }
     process.environment = environment
     if let signal = try signals.withLock({ state -> Int32? in
         if let signal = state.received { return signal }

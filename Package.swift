@@ -20,8 +20,9 @@ let package = Package(
         .target(name: "DevicesCore", dependencies: ["SimulatorDisplay", "RustDevicesBridge"],
                 resources: [.copy("SimulatorRunner")],
                 linkerSettings: [.unsafeFlags(["-L", rustLibrary]), .linkedLibrary("devices_core")]),
-        .executableTarget(name: "DevicesCLI", dependencies: ["DevicesCore"]),
-        .executableTarget(name: "DevicesApp", dependencies: ["DevicesCore", "AndroidVideo"]),
-        .testTarget(name: "DevicesAppTests", dependencies: ["DevicesApp", "DevicesCore", "AndroidVideo"]),
+        .target(name: "DevicesVideo", dependencies: ["DevicesCore", "SimulatorDisplay", "AndroidVideo"]),
+        .executableTarget(name: "DevicesCLI", dependencies: ["DevicesCore", "DevicesVideo"]),
+        .executableTarget(name: "DevicesApp", dependencies: ["DevicesCore", "DevicesVideo"]),
+        .testTarget(name: "DevicesAppTests", dependencies: ["DevicesApp", "DevicesCore", "DevicesVideo", "AndroidVideo"]),
     ]
 )
