@@ -37,9 +37,9 @@ jobs:
           export DEVICES_CARGO_VENDOR="$RUNNER_TEMP/vendor"
           cargo vendor --locked --manifest-path "$manifest" "$DEVICES_CARGO_VENDOR"
           ./scripts/build-core.sh
-      - name: Build the app, CLI and Swift tests
-        run: xcrun swift build -c release --build-tests
+      - name: Build the app and CLI
+        run: xcrun swift build -c release
       - name: Test preview input and rendering
-        run: xcrun swift test -c release --skip-build
+        run: xcrun swift test
       - name: Test the CLI and session isolation
         run: python3 scripts/test-cli-contract.py .build/release/devices
