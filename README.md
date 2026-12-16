@@ -40,9 +40,9 @@ cli="$(/usr/bin/xcrun swift build -c release --show-bin-path)/devices"
 
 セッション名は必須です。名前が `simulator:`、`android:`、`avd:` で始まる場合は、`session start --name` に続けて名前と端末 ID を渡します。
 
-セッションに指定できるのは、iOS 1 台、Android 1 台、または iOS と Android を 1 台ずつです。割り当てる端末を変えるときは、現在のセッションを `session release` で解放し、新しい端末 ID で `session start` を実行します。
+セッションに指定できるのは、iOS 1 台、Android 1 台、または iOS と Android を 1 台ずつです。同じ端末を別セッションに指定すると、iOS は同じ機種・OS の初期状態のシミュレータ、Android は同じ AVD の別インスタンスを用意します。空き枠がない場合はエラーになります。実際の端末 ID は `session start` が返す `members` で確認してください。
 
-キャンバスには CLI で指定した端末だけが表示されます。iOS と Android を1台ずつ指定すると、iOS が左、Android が右に並びます。ホームへの移動や外観の切り替えには、各端末の横にあるボタンを使います。
+キャンバスには、そのセッションに割り当てられた端末だけが表示されます。iOS と Android を1台ずつ指定すると、iOS が左、Android が右に並びます。ホームへの移動や外観の切り替えには、各端末の横にあるボタンを使います。
 
 ## 操作フローを設計する
 
@@ -94,13 +94,17 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 ```sh
 "$cli" session start feature-a "$ios_id" avd:Pixel_API_32@5558
 "$cli" session wait "$session_id"
-"$cli" session exec "$session_id" -- ./scripts/test-e2e.sh --android-app \
-  android:emulator-5558 ./app.apk com.example.app ./scenario.json
+"$cli" session exec "$session_id" -- sh -c \
+  './scripts/test-e2e.sh --android-app "$DEVICES_ANDROID_ID" ./app.apk com.example.app ./scenario.json'
 ```
 
 `session start` が返す JSON の `id` を `session_id` に設定します。`session wait` が全台の起動を確認します。`session exec` の実行中はキャンバスの右上に **エージェント使用中** と表示され、終了後も同じセッションでライブ画面を開けます。手動で操作を続ける場合は `session renew` で確保期限を 5 分延長し、作業後は `session release` を実行します。解放後や期限切れの後も、起動している端末のライブ画面を同じセッションで開けます。
 
-別の開発には、空いている端末か別のポートを割り当てます。`avd:` は同じテンプレートの読み取り専用インスタンスを起動します。Android 内ではアプリのインストールとデータ書き込みができ、終了するとその実行の変更は破棄されます。対応する Quick Boot スナップショットがあれば、起動時に読み込みます。[Android Emulator の複数起動](https://developer.android.com/studio/releases/emulator#28-0-16)
+端末の割り当ては `session release` や期限切れの後も続きます。作業が完了して端末を次のセッションで再利用するときは `devices session close "$session_id"` を実行します。セッションは一覧から消えます。端末の停止・初期化は行わないため、再利用時に端末のデータは残ります。
+
+`session exec` 内の `devices list` と端末操作は、そのセッションの端末に限定されます。子プロセスには `DEVICES_SESSION_ID` と、割り当てに応じて `DEVICES_IOS_ID`、`DEVICES_ANDROID_ID`、`ANDROID_SERIAL` が渡ります。
+
+`avd:` は同じテンプレートの読み取り専用インスタンスを起動します。Android 内ではアプリのインストールとデータ書き込みができ、終了するとその実行の変更は破棄されます。対応する Quick Boot スナップショットがあれば、起動時に読み込みます。[Android Emulator の複数起動](https://developer.android.com/studio/releases/emulator#28-0-16)
 
 スナップショット復元後に操作できない場合は、対象を `devices shutdown android:emulator-5558` で停止し、`devices add android --avd Pixel_API_32 --port 5558 --cold` でコールド起動します。
 

@@ -12,7 +12,7 @@ Usage: devices <command>
   shutdown <device>
   session start [--name] <name> <device|avd:TEMPLATE@PORT> [<device|avd:TEMPLATE@PORT>]
   session list
-  session <wait|renew|release> <session-id>
+  session <wait|renew|release|close> <session-id>
   session exec <session-id> -- <command> [args...]
   screenshot <device> <output.png>
   record <device> <seconds> <output.mp4>
@@ -33,6 +33,8 @@ Usage: devices <command>
 Use the device ID from 'devices list'. Apple coordinates are in points.
 Android coordinates are in pixels. Quote text, labels and URLs in your shell.
 Each session accepts one iOS simulator, one Android emulator, or one of each.
+If a device is assigned, start requests a separate instance. Use the returned member IDs.
+Release ends the agent lease. Close frees the assigned devices without erasing their data.
 Run 'devices add --help' for device provisioning.
 """
 
@@ -67,11 +69,20 @@ func run(_ arguments: [String]) throws {
     }
 
     let values = Array(arguments.dropFirst())
+    let scope = try ProcessInfo.processInfo.environment["DEVICES_SESSION_ID"].map { raw in
+        guard let id = UUID(uuidString: raw) else { throw CLIError(message: "Invalid DEVICES_SESSION_ID.") }
+        return try DeviceSessions.load(id)
+    }
     if command == "list" {
         guard values.isEmpty || values == ["--json"] else {
             throw CLIError(message: "Usage: devices list [--json]")
         }
-        let inventory = Devices.inventory()
+        var inventory = Devices.inventory()
+        if let scope {
+            inventory = Inventory(devices: inventory.devices.filter { device in
+                scope.members.contains { $0.matches(device) }
+            }, issues: inventory.issues)
+        }
         if values == ["--json"] {
             try printJSON(inventory)
         } else {
@@ -93,6 +104,17 @@ func run(_ arguments: [String]) throws {
         guard values.isEmpty else { throw CLIError(message: "Usage: devices avds") }
         for name in try Devices.androidAVDs() { print(name) }
         return
+    }
+    if let scope {
+        if command == "session", values == ["list"] {
+            try printJSON([scope])
+            return
+        }
+        let targets = command == "batch" ? values.dropFirst() : values.prefix(1)
+        guard command != "add", command != "session",
+              targets.allSatisfy({ target in scope.members.contains { $0.id == target } }) else {
+            throw CLIError(message: "This command is outside session \(scope.id). Run 'devices list' for assigned IDs.")
+        }
     }
     if command == "add" {
         try runAdd(values)

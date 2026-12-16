@@ -9,6 +9,7 @@ public struct DeviceSession: Codable, Identifiable, Equatable, Sendable {
     public let members: [GroupMember]
     public let createdAt: Date
     public fileprivate(set) var leaseUntil: Date?
+    public fileprivate(set) var closedAt: Date?
     public fileprivate(set) var startup: Startup
     public fileprivate(set) var hasAgentCommand: Bool?
     fileprivate let usesManagedDevices: Bool?
@@ -82,15 +83,26 @@ public enum DeviceSessions {
 
     public static func list() throws -> [DeviceSession] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let records = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
             .compactMap { file -> DeviceSession? in
-                var session = try JSONDecoder().decode(DeviceSession.self, from: Data(contentsOf: file))
+                let session = try JSONDecoder().decode(DeviceSession.self, from: Data(contentsOf: file))
                 guard session.usesManagedDevices == true else { return nil }
-                session.hasAgentCommand = agentIsRunning(session.id)
                 return session
             }
-            .sorted { $0.createdAt > $1.createdAt }
+            .sorted { ($0.createdAt, $0.id.uuidString) > ($1.createdAt, $1.id.uuidString) }
+
+        // Older versions allowed overlapping sessions. Closing the latest owner must
+        // never revive an earlier canvas pointing at the same device.
+        var claimed = Set<Device.ID>()
+        return records.compactMap { record in
+            let ids = record.members.map(\.id)
+            defer { claimed.formUnion(ids) }
+            guard record.closedAt == nil, claimed.isDisjoint(with: ids) else { return nil }
+            var session = record
+            session.hasAgentCommand = agentIsRunning(session.id)
+            return session
+        }
     }
 
     public static func start(name: String, targets: [String]) throws -> DeviceSession {
@@ -98,17 +110,30 @@ public enum DeviceSessions {
         guard !name.isEmpty else { throw DeviceError("Enter a session name.") }
         let invalidAssignment = DeviceError("A session requires one iOS simulator, one Android emulator, or one of each.")
         guard (1...2).contains(targets.count) else { throw invalidAssignment }
-        let inventory = Devices.inventory()
-        let destinations = try targets.map { try Destination($0, inventory: inventory) }
-        let members = destinations.map(\.member)
-        guard DeviceSession.Assignment(members) != nil else { throw invalidAssignment }
-        let now = Date.now
-        let session = DeviceSession(id: UUID(), name: name, members: members, createdAt: now,
-                                    leaseUntil: now.addingTimeInterval(leaseDuration), startup: .requesting,
-                                    usesManagedDevices: true)
-        try locked("claims") {
-            try verifyAvailable(session)
+        let inventory = targets.allSatisfy { $0.hasPrefix("avd:") }
+            ? Inventory(devices: [], issues: []) : Devices.inventory()
+        let requested = try targets.map { try Destination($0, inventory: inventory) }
+        guard DeviceSession.Assignment(requested.map(\.member)) != nil else { throw invalidAssignment }
+        let (session, destinations) = try locked("claims") {
+            let claimed = Set(try list().flatMap { $0.members.map(\.id) })
+            var destinations = requested
+            // Check Android availability before creating a persistent simulator for a pair.
+            for platform in [Device.Platform.android, .simulator] {
+                guard let index = requested.firstIndex(where: { $0.member.platform == platform }) else { continue }
+                let destination = requested[index]
+                if claimed.contains(destination.member.id) {
+                    destinations[index] = try destination.independentCopy(excluding: claimed)
+                } else if case .template(let device, _) = destination,
+                          try ManagedDevices.runningEmulators()[device.identifier] == nil {
+                    try DeviceCapacity.requireSlot(.android)
+                }
+            }
+            let now = Date.now
+            let session = DeviceSession(id: UUID(), name: name, members: destinations.map(\.member), createdAt: now,
+                                        leaseUntil: now.addingTimeInterval(leaseDuration), startup: .requesting,
+                                        usesManagedDevices: true)
             try save(session)
+            return (session, destinations)
         }
         notify_post(changeNotification)
 
@@ -116,7 +141,7 @@ public enum DeviceSessions {
         DispatchQueue.concurrentPerform(iterations: destinations.count) { index in
             do { try destinations[index].start() }
             catch {
-                failures.withLock { $0[index] = "\(members[index].name): \(error.localizedDescription)" }
+                failures.withLock { $0[index] = "\(session.members[index].name): \(error.localizedDescription)" }
             }
         }
         let errors = failures.withLock { failures in
@@ -162,7 +187,6 @@ public enum DeviceSessions {
     public static func renew(_ id: UUID) throws -> DeviceSession {
         let renewed = try locked("claims") {
             var session = try load(id)
-            try verifyAvailable(session)
             session.leaseUntil = .now.addingTimeInterval(leaseDuration)
             try save(session)
             return session
@@ -177,6 +201,23 @@ public enum DeviceSessions {
         return released
     }
 
+    public static func closeSession(_ id: UUID) throws -> DeviceSession {
+        let closed = try locked("agent-\(id.uuidString)", wait: false) {
+            try locked("claims") {
+                var session = try load(id)
+                guard session.startup != .requesting || Date.now.timeIntervalSince(session.createdAt) >= leaseDuration else {
+                    throw DeviceError("Wait for the startup request to finish before closing this session.")
+                }
+                session.leaseUntil = nil
+                session.closedAt = .now
+                try save(session)
+                return session
+            }
+        }
+        notify_post(changeNotification)
+        return closed
+    }
+
     private static func endLease(_ id: UUID) throws -> DeviceSession {
         try locked("claims") {
             var session = try load(id)
@@ -186,10 +227,10 @@ public enum DeviceSessions {
         }
     }
 
-    public static func withAgent<T>(_ id: UUID, _ operation: () throws -> T) throws -> T {
+    public static func withAgent<T>(_ id: UUID, _ operation: (DeviceSession) throws -> T) throws -> T {
         defer { notify_post(changeNotification) }
         return try locked("agent-\(id.uuidString)", wait: false) {
-            _ = try renew(id)
+            let session = try renew(id)
             let queue = DispatchQueue(label: "devices.session.lease")
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.setEventHandler { _ = try? renew(id) }
@@ -201,17 +242,7 @@ public enum DeviceSessions {
                     _ = try? endLease(id)
                 }
             }
-            return try operation()
-        }
-    }
-
-    private static func verifyAvailable(_ session: DeviceSession) throws {
-        let ids = Set(session.members.map(\.id))
-        if let conflict = try list().first(where: {
-            $0.id != session.id && ($0.isInUse || $0.startup == .requesting && Date.now.timeIntervalSince($0.createdAt) < leaseDuration)
-                && !ids.isDisjoint(with: $0.members.map(\.id))
-        }) {
-            throw DeviceError("A requested device is leased by \(conflict.name) (\(conflict.id)).")
+            return try operation(session)
         }
     }
 
@@ -219,10 +250,11 @@ public enum DeviceSessions {
         directory.appending(path: id.uuidString).appendingPathExtension("json")
     }
 
-    private static func load(_ id: UUID) throws -> DeviceSession {
-        guard FileManager.default.fileExists(atPath: file(id).path) else { throw DeviceError("Unknown session \(id).") }
-        let session = try JSONDecoder().decode(DeviceSession.self, from: Data(contentsOf: file(id)))
-        guard session.usesManagedDevices == true else { throw DeviceError("Unknown managed session \(id).") }
+    public static func load(_ id: UUID) throws -> DeviceSession {
+        guard var session = try list().first(where: { $0.id == id }) else {
+            throw DeviceError("Unknown, closed or superseded session \(id).")
+        }
+        session.hasAgentCommand = nil
         return session
     }
 
@@ -274,6 +306,24 @@ public enum DeviceSessions {
             }
         }
 
+        func independentCopy(excluding claimed: Set<Device.ID>) throws -> Destination {
+            switch self {
+            case .existing(let device) where device.platform == .simulator:
+                return .existing(try Devices.newSimulator(like: device))
+            case .existing(let device), .template(let device, _):
+                try DeviceCapacity.requireSlot(.android)
+                let running = try ManagedDevices.runningEmulators()
+                for port in stride(from: 5554, through: 5682, by: 2) {
+                    let serial = "emulator-\(port)"
+                    let id = "android:" + serial
+                    guard !claimed.contains(id), running[serial] == nil,
+                          !Devices.portInUse(String(port)), !Devices.portInUse(String(port + 1)) else { continue }
+                    return .template(try Devices.androidBootTarget(id: id, avd: device.name), device.name)
+                }
+                throw DeviceError("No free Android emulator port pair remains.")
+            }
+        }
+
         func start() throws {
             switch self {
             case .existing(let device):
@@ -293,6 +343,27 @@ public extension Devices {
             throw DeviceError("Enter a name, a device type, and an iOS runtime ID from 'xcrun simctl list runtimes'.")
         }
         return try provisionSimulator(["create", name, type, runtime])
+    }
+
+    fileprivate static func newSimulator(like device: Device) throws -> Device {
+        struct Simulators: Decodable {
+            struct Entry: Decodable {
+                let udid: UUID
+                let deviceTypeIdentifier: String?
+            }
+            let devices: [String: [Entry]]
+        }
+        let data = try xcrun(["simctl", "list", "devices", "available", "--json"])
+        let inventory = try JSONDecoder().decode(Simulators.self, from: data)
+        for (runtime, devices) in inventory.devices {
+            guard let source = devices.first(where: { $0.udid.uuidString == device.identifier }),
+                  let type = source.deviceTypeIdentifier else { continue }
+            let name = "Devices-\(UUID().uuidString.prefix(8))"
+            let id = try createSimulator(name: name, type: type, runtime: runtime)
+            return Device(identifier: try parseDeviceID(id).identifier, name: name, platform: .simulator,
+                          state: "Shutdown", isReady: false)
+        }
+        throw DeviceError("Cannot determine the device type and runtime of \(device.id).")
     }
 
     static func cloneSimulator(_ device: Device, name: String) throws -> Device.ID {
@@ -373,15 +444,16 @@ public extension Devices {
         return String(decoding: names, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
     }
 
+    fileprivate static func portInUse(_ port: String) -> Bool {
+        let output = try? RustCore.call(.run(executable: "/usr/sbin/lsof", arguments:
+            ["-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]))
+        return output?.isEmpty == false
+    }
+
     static func bootAndroid(id: Device.ID, avd: String, cold: Bool = false) throws {
         let device = try androidBootTarget(id: id, avd: avd)
         let port = String(device.identifier.dropFirst("emulator-".count))
         let emulator = try androidEmulator()
-        func hasConsole() -> Bool {
-            let output = try? RustCore.call(.run(executable: "/usr/sbin/lsof", arguments:
-                ["-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]))
-            return output?.isEmpty == false
-        }
         func waitForConsole(_ instance: ManagedDevices.AndroidInstance, log: URL) throws {
             let deadline = ContinuousClock.now + .seconds(30)
             while ContinuousClock.now < deadline {
@@ -410,7 +482,7 @@ public extension Devices {
                 }
                 return
             }
-            guard !hasConsole() else { throw DeviceError("Port \(port) is in use outside Devices. Choose a different port.") }
+            guard !portInUse(port) else { throw DeviceError("Port \(port) is in use outside Devices. Choose a different port.") }
             try DeviceCapacity.requireSlot(.android)
             guard try androidAVDs(using: emulator).contains(avd) else {
                 throw DeviceError("AVD '\(avd)' was not found. Run 'devices avds'.")
