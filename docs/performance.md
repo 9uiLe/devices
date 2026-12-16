@@ -2,6 +2,21 @@
 
 計測用ツールは Nix シェルが提供します。iOS は `./scripts/dev.sh`、Android は `./scripts/dev.sh --android` でシェルに入ってから計測します。
 
+## Android の Full HD 表示
+
+Apple M1 Pro、Android Emulator 37.3.10、API 32 で、720 × 1280 の AVD を `--full-hd` で起動し、Android が 1080 × 1920、480 dpi を報告することを確認しました。端末の WebView で計測用 HTML を表示し、下表の順に各 5 秒ずつ、5 周計測しました。
+
+| 受信方式 | 受信 fps の中央値（範囲） | 中央行が変化した回数の中央値（毎秒） |
+| --- | ---: | ---: |
+| ADB、360 × 640 | 60.2（60.0～60.2） | 57.4 |
+| ADB、720 × 1280 | 32.6（25.0～34.3） | 32.4 |
+| ADB、1080 × 1920 | 16.0（12.2～16.6） | 15.8 |
+| 共有メモリ、1080 × 1920 | 60.0（59.6～60.1） | 60.0 |
+
+受信 fps は先頭から最後のフレームまでの間隔数を経過秒数で割った値です。画面への提示速度は測っていません。初回の連続計測では 5 周目に ADB のストリームが途中で終了しました。前のストリームの停止処理を待つため各条件の間に 0.5 秒を設け、全 20 区間を再計測しました。1 周目に CLI テストの一部が重なりました。原寸の RGB 転送は 60 fps で毎秒約 373 MB の画素データが ADB を通ります。共有メモリでは画素を Mac 上でコピーします。
+
+同じ端末で、下記のドラッグ試験を ADB と共有メモリで交互に 5 回ずつ実行しました。押下から移動に反応するまでの時間は、ADB（720 × 1280）が 124, 114, 125, 117, 128 ms、共有メモリ（1080 × 1920）が 135, 131, 124, 136, 129 ms でした。全試行で指を離す前に反応しました。共有メモリにより解像度と連続受信の速度は向上しましたが、初動の短縮は確認できませんでした。
+
 ## ドラッグ中の画面応答
 
 Mac アプリの入力処理に約 350 ms のドラッグを渡し、移動に反応した最初のフレームを描画に渡すまでの時間を測りました。変更前はボタンを離すまで端末への送信を待っていました。変更後は押した時点で送信を開始し、送信待ちの移動座標を最新の 1 件にまとめます。
@@ -41,11 +56,14 @@ Android は動く WebView で各方式を 5 秒ずつ交互に測りました。
 ./scripts/compare-simulator-mirror.py "$udid"
 ```
 
-同じ条件に近づける場合は、Android エミュレータを `emulator -avd "$avd" -gpu host` で起動します。Android では [計測用 HTML](../scripts/android-benchmark.html) をエミュレータのブラウザに表示します。次のコマンドに `adb` の絶対パスとエミュレータ ID を渡してください。
+同じ条件に近づける場合は、Android エミュレータを `emulator -avd "$avd" -gpu host -share-vid` で起動します。Android では [計測用 HTML](../scripts/android-benchmark.html) をエミュレータのブラウザに表示します。次のコマンドに `adb` の絶対パスとエミュレータ ID を渡してください。
 
 ```sh
 mkdir -p .build/benchmarks
-/usr/bin/xcrun swiftc -O -swift-version 6 Sources/DevicesApp/AndroidFrames.swift \
+/usr/bin/xcrun clang -O2 -I Sources/AndroidVideo/include -c Sources/AndroidVideo/AndroidVideo.c \
+  -o .build/benchmarks/AndroidVideo.o
+/usr/bin/xcrun swiftc -O -swift-version 6 -I Sources/AndroidVideo/include .build/benchmarks/AndroidVideo.o \
+  Sources/DevicesApp/AndroidFrames.swift Sources/DevicesApp/AndroidSharedVideo.swift \
   scripts/AndroidFrameBenchmark.swift -o .build/benchmarks/android-frame-benchmark
 .build/benchmarks/android-frame-benchmark "$(command -v adb)" "$emulator_id"
 ```

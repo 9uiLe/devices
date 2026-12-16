@@ -16,10 +16,11 @@ let package = Package(
     targets: [
         .target(name: "SimulatorDisplay", cSettings: [.unsafeFlags(["-fobjc-arc"])], linkerSettings: [.linkedFramework("IOSurface")]),
         .target(name: "RustDevicesBridge"),
+        .target(name: "AndroidVideo"),
         .target(name: "DevicesCore", dependencies: ["SimulatorDisplay", "RustDevicesBridge"],
                 linkerSettings: [.unsafeFlags(["-L", rustLibrary]), .linkedLibrary("devices_core")]),
         .executableTarget(name: "DevicesCLI", dependencies: ["DevicesCore"]),
-        .executableTarget(name: "DevicesApp", dependencies: ["DevicesCore"]),
+        .executableTarget(name: "DevicesApp", dependencies: ["DevicesCore", "AndroidVideo"]),
         .testTarget(name: "DevicesAppTests", dependencies: ["DevicesApp"]),
     ]
 )

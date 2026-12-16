@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -57,6 +58,24 @@ class DeviceCLIContract(unittest.TestCase):
             "android": {"used": 0, "limit": 2, "remaining": 2},
         })
         self.assertEqual(self.output("list", "--json")["devices"], [])
+
+    def test_full_hd_applies_only_to_android_and_preserves_capacity_checks(self):
+        self.state.mkdir(parents=True)
+        self.settings.write_text('{"iosSimulators":0,"androidInstances":0}')
+        self.env["ANDROID_HOME"] = str(self.sessions / "missing-sdk")
+        with socket.socket() as probe:
+            for port in range(5682, 5553, -2):
+                try:
+                    probe.bind(("127.0.0.1", port))
+                    break
+                except OSError:
+                    continue
+            else:
+                self.fail("All emulator console ports are in use.")
+        self.rejected("add", "android", "--avd", "TestAVD", "--port", str(port), "--full-hd",
+                      reason="Android emulator capacity reached (0/0)")
+        self.rejected("add", "ios", "--full-hd", reason="Unexpected or repeated option")
+        self.rejected("add", "android", "--full-hd", "--full-hd", reason="Unexpected or repeated option")
 
     def test_zero_ios_capacity_refuses_provisioning(self):
         self.state.mkdir(parents=True)

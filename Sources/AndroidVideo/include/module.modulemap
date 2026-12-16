@@ -1,0 +1,4 @@
+module AndroidVideo {
+    header "AndroidVideo.h"
+    export *
+}

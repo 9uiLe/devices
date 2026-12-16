@@ -10,19 +10,38 @@ struct AndroidFrameBenchmark {
         }
         let adb = URL(filePath: arguments[1])
         let serial = arguments[2]
-        let dimensions = try AndroidFrames.displaySize(serial: serial, executable: adb)
+        let display = try AndroidFrames.display(serial: serial, executable: adb)
         for run in 1...5 {
-            for limit in [nil, 640] as [Int?] {
+            for limit in [640, AndroidFrames.singleLongEdge, nil] {
+                try await Task.sleep(for: .milliseconds(500))
                 let frames = try AndroidFrames.open(
-                    serial: serial, executable: adb, displaySize: dimensions, maximumLongEdge: limit
+                    serial: serial, executable: adb, displaySize: display.size, maximumLongEdge: limit
                 )
                 let sample = try await count(frames)
-                print("run=\(run) limit=\(limit.map(String.init) ?? "native") \(sample)")
+                print("run=\(run) adb=\(limit.map(String.init) ?? "native") \(sample)")
             }
+            try await Task.sleep(for: .milliseconds(500))
+            let shared = AndroidSharedVideo.frames(serial: serial, display: display, startedAt: 0)
+            print("run=\(run) shared \(try await count(shared))")
         }
     }
 
-    private static func count(_ frames: AsyncThrowingStream<CGImage, any Error>) async throws -> String {
+    private static func count<Frames: AsyncSequence & Sendable>(_ frames: Frames) async throws -> String
+        where Frames.Element == CGImage {
+        try await withThrowingTaskGroup(of: String.self) { tasks in
+            tasks.addTask { try await measure(frames) }
+            tasks.addTask {
+                try await Task.sleep(for: .seconds(15))
+                throw MeasurementError("Timed out waiting for moving frames.")
+            }
+            defer { tasks.cancelAll() }
+            guard let first = try await tasks.next() else { throw CancellationError() }
+            return first
+        }
+    }
+
+    private static func measure<Frames: AsyncSequence>(_ frames: Frames) async throws -> String
+        where Frames.Element == CGImage {
         let clock = ContinuousClock()
         var start: ContinuousClock.Instant?
         var received = 0

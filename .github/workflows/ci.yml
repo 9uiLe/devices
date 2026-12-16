@@ -23,6 +23,10 @@ jobs:
         run: cargo test --locked --manifest-path Rust/DevicesCore/Cargo.toml
 
   macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [release, preview]
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -38,8 +42,11 @@ jobs:
           cargo vendor --locked --manifest-path "$manifest" "$DEVICES_CARGO_VENDOR"
           ./scripts/build-core.sh
       - name: Build the app and CLI
+        if: matrix.suite == 'release'
         run: xcrun swift build -c release
-      - name: Test preview input and rendering
-        run: xcrun swift test
       - name: Test the CLI and session isolation
+        if: matrix.suite == 'release'
         run: python3 scripts/test-cli-contract.py .build/release/devices
+      - name: Test preview input and rendering
+        if: matrix.suite == 'preview'
+        run: xcrun swift test
