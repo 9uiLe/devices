@@ -8,20 +8,26 @@ public final class LiveTouch {
 
     private enum Connection {
         case simulator(SimulatorTouch)
+        case console(AndroidConsole)
         case android(AndroidShell)
     }
 
     private let connection: Connection
 
-    public init(device: Device) throws {
-        try ManagedDevices.require(device)
+    public init(device: Device, androidRotation: Int? = nil) throws {
         switch device.platform {
         case .simulator:
+            try ManagedDevices.require(device)
             guard let identifier = UUID(uuidString: device.identifier) else { throw DeviceError("Invalid simulator UUID.") }
             connection = .simulator(try SimulatorTouch.open(
                 developerDirectory: SimulatorFrames.developerDirectory, deviceIdentifier: identifier
             ))
         case .android:
+            if let androidRotation, let console = try? AndroidConsole(serial: device.identifier, rotation: androidRotation) {
+                connection = .console(console)
+                return
+            }
+            try ManagedDevices.require(device)
             guard let adb = Devices.androidExecutable else { throw DeviceError("adb was not found.") }
             connection = .android(try AndroidShell(adb: adb, serial: device.identifier))
         }
@@ -34,6 +40,8 @@ public final class LiveTouch {
         switch connection {
         case .simulator(let client):
             try client.send(CGPoint(x: x, y: y), size: size, lifted: phase == .up)
+        case .console(let console):
+            try console.send(phase, x: x, y: y, size: size)
         case .android(let shell):
             try shell.send(phase, x: x, y: y)
         }

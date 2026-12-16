@@ -331,7 +331,8 @@ private struct DeviceWorkspace: View {
                     input.close()
                     if previewInput === input { previewInput = nil }
                 }
-                await PreviewInput.forward(input.stream, to: device) { present($0) }
+                await PreviewInput.forward(input.stream, to: device,
+                                           androidRotation: androidDisplay?.display.consoleRotation) { present($0) }
             }
             .onChange(of: touching) { _, active in
                 if !active { previewInput?.lift() }

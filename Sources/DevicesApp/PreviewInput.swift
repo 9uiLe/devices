@@ -67,13 +67,13 @@ final class PreviewInput {
     }
 
     nonisolated static func forward(
-        _ strokes: AsyncStream<Stroke>, to device: Device,
+        _ strokes: AsyncStream<Stroke>, to device: Device, androidRotation: Int?,
         report: @MainActor @Sendable (String) -> Void
     ) async {
-        var session = try? LiveTouch(device: device)
+        var session = try? LiveTouch(device: device, androidRotation: androidRotation)
         for await stroke in strokes {
             guard !Task.isCancelled else { return }
-            if session == nil { session = try? LiveTouch(device: device) }
+            if session == nil { session = try? LiveTouch(device: device, androidRotation: androidRotation) }
             var last = stroke.start
             do {
                 if let session {

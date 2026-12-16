@@ -80,23 +80,34 @@ enum AndroidFrames {
     struct Display: Equatable, Sendable {
         let size: CGSize
         let rotation: Int?
+        var consoleRotation: Int?
     }
 
-    static func display(serial: String, executable: URL) throws -> Display {
-        let display = try query(
-            ["dumpsys", "window", "displays"], serial: serial, executable: executable
-        )
+    static func parseDisplay(_ display: String) -> Display? {
         // The primary display's layout dimensions include rotation and wm size overrides.
-        if let frame = display?.split(whereSeparator: \.isNewline)
+        if let frame = display.split(whereSeparator: \.isNewline)
             .lazy.map({ $0.split(separator: " ") })
             .first(where: { $0.first == "DisplayFrames" }),
            let width = frame.first(where: { $0.hasPrefix("w=") }).flatMap({ Int($0.dropFirst(2)) }),
            let height = frame.first(where: { $0.hasPrefix("h=") }).flatMap({ Int($0.dropFirst(2)) }),
            width > 0, height > 0 {
             let rotation = frame.first(where: { $0.hasPrefix("r=") }).flatMap { Int($0.dropFirst(2)) }
-            return Display(size: CGSize(width: width, height: height), rotation: rotation)
+            var result = Display(size: CGSize(width: width, height: height), rotation: rotation)
+            if let rotation, (0...3).contains(rotation) {
+                let native = rotation.isMultiple(of: 2) ? "\(width)x\(height)" : "\(height)x\(width)"
+                let initial = display.split(whereSeparator: \.isWhitespace).first { $0.hasPrefix("init=") }
+                if initial == "init=\(native)" { result.consoleRotation = rotation }
+            }
+            return result
         }
+        return nil
+    }
 
+    static func display(serial: String, executable: URL) throws -> Display {
+        let display = try query(
+            ["dumpsys", "window", "displays"], serial: serial, executable: executable
+        )
+        if let display, let parsed = parseDisplay(display) { return parsed }
         let size = try query(["wm", "size"], serial: serial, executable: executable)
         let lines = size?.split(whereSeparator: \.isNewline) ?? []
         let activeSize = lines.last { $0.hasPrefix("Override size: ") }
