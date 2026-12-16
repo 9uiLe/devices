@@ -8,7 +8,8 @@ Usage: devices <command>
   capacity
   avds
   add <ios|android|both> [options]
-  boot <device> [--no-wait]
+  boot <device> [--no-wait|--measure]
+  inspect <simulator> [--requires push,storekit,universal-links,icloud,widgets]
   shutdown <device>
   session start [--name] <name> <device|avd:TEMPLATE@PORT> [<device|avd:TEMPLATE@PORT>]
   session list
@@ -62,7 +63,7 @@ func printJSON(_ value: some Encodable) throws {
     FileHandle.standardOutput.write(Data([0x0A]))
 }
 
-func run(_ arguments: [String]) throws {
+func run(_ arguments: [String]) async throws {
     guard let command = arguments.first, !["help", "--help", "-h"].contains(command) else {
         print(help)
         return
@@ -116,6 +117,10 @@ func run(_ arguments: [String]) throws {
             throw CLIError(message: "This command is outside session \(scope.id). Run 'devices list' for assigned IDs.")
         }
     }
+    if command == "inspect" {
+        try await inspectSimulator(values)
+        return
+    }
     if command == "add" {
         try runAdd(values)
         return
@@ -135,7 +140,8 @@ func run(_ arguments: [String]) throws {
         "shutdown": 1,
     ]
     let noWait = command == "boot" && values.count == 2 && values[1] == "--no-wait"
-    guard let arity = arities[command], values.count == arity || noWait else {
+    let measure = command == "boot" && values.count == 2 && values[1] == "--measure"
+    guard let arity = arities[command], values.count == arity || noWait || measure else {
         throw CLIError(message: "Invalid command or arguments. Run 'devices --help'.")
     }
 
@@ -153,7 +159,7 @@ func run(_ arguments: [String]) throws {
 
     switch command {
     case "boot":
-        try Devices.boot(device, wait: !noWait)
+        if measure { try measureBoot(device) } else { try Devices.boot(device, wait: !noWait) }
     case "shutdown":
         try Devices.shutdown(device)
     case "screenshot":
@@ -242,7 +248,7 @@ func runBatch(_ arguments: [String]) throws {
 }
 
 do {
-    try run(Array(CommandLine.arguments.dropFirst()))
+    try await run(Array(CommandLine.arguments.dropFirst()))
 } catch {
     printError("devices: \(error.localizedDescription)")
     exit(EXIT_FAILURE)

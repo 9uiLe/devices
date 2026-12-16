@@ -134,6 +134,22 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 
 iOS は停止中も 1 台として数え、Xcode から端末を削除すると枠が空きます。Android は停止するとその枠が空きます。
 
+### iOS の起動時間とメモリを調べる
+
+`target` に管理対象の `simulator:<UDID>` を指定します。
+
+```sh
+"$cli" boot "$target" --measure
+"$cli" inspect "$target"
+"$cli" inspect "$target" --requires push,storekit,universal-links
+```
+
+`boot --measure` は起動前の状態と、起動完了を待つ `simctl bootstatus -b` の所要秒数を返します。起動済みの端末を再起動しません。
+
+`inspect` は起動済みの端末から iOS ランタイム、プロセス数、メモリ使用量とサービスの登録状況を読み取ります。simslim のインストールは不要です。サービスの有効化や無効化、端末設定の変更は行いません。
+
+`--requires` には `push`、`storekit`、`universal-links`、`icloud`、`widgets` をカンマ区切りで指定できます。必要なサービスが無効または未確認なら JSON を出力して非ゼロで終了します。登録が確認できても、通知の配信や購入などアプリの機能が動作するかは別途テストしてください。
+
 ## 端末操作の E2E を実行する
 
 E2E は端末を操作する前に、隔離した設定を使って CLI の端末上限と管理対象の扱いを確認します。ビルド済みの CLI を使うと、この確認だけを端末なしで実行できます。

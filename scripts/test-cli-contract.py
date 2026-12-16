@@ -50,6 +50,16 @@ class DeviceCLIContract(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(reason, result.stderr)
 
+    def test_inspection_only_accepts_assigned_simulators_and_known_features(self):
+        target = "simulator:" + str(uuid4()).upper()
+        self.rejected("inspect", target, "--requires", "unknown", reason="Unknown simulator feature")
+        self.rejected("inspect", target, "--requires", "push,,icloud", reason="Unknown simulator feature")
+        self.rejected("inspect", target, reason="is not managed by Devices")
+        self.rejected("inspect", "android:emulator-5554", reason="iOS simulator")
+        self.rejected("boot", target, "--measure", "--no-wait", reason="Invalid command")
+        session = self.saved_session()
+        self.rejected("session", "exec", session, "--", CLI, "inspect", target, reason="outside session")
+
     def test_default_capacity_and_empty_managed_inventory(self):
         report = self.output("capacity")
         self.assertEqual(Path(report.pop("settingsPath")).resolve(), self.settings)

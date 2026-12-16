@@ -17,6 +17,9 @@ CLI で作ったセッションがサイドバーに表示されます。ペア�
 コマンドの構文は `devices --help`、端末追加の構文は `devices add --help` で確認してください。JSON を読む場合も終了コードを確認してください。
 
 - `list --json` は検出済みの端末を `devices` に、検出時の問題を `issues` に出力します。
+- `boot <simulator> --measure` は `initialState` と `bootStatusSeconds` を出力します。端末一覧の取得時間は除きます。`--no-wait` と併用できません。
+- `inspect <simulator>` は対象の `launchd_sim` とその子孫の `ri_phys_footprint` を合計して `physicalFootprintBytes` に出力します。`sampledProcesses` と `skippedProcesses` は取得できたプロセス数と、列挙後に終了したなどの理由で取得できなかった数です。計測中にプロセス構成は変化します。
+- `features` は機能ごとにサービスを `registered`、`disabled`、`unverified` に分類します。停止中でもオンデマンドで起動できる登録済みのサービスを含みます。`unmetRequirements` は `--requires` のうち、登録を確認できなかった機能の一覧です。
 - `capacity` は `settingsPath` と、プラットフォームごとの `used`、`limit`、`remaining` を出力します。
 - `add both` の途中で失敗した場合も、追加済みの端末 ID は `ios` または `android` に出力されます。再実行前に `devices list` で再利用できる端末を確認してください。
 - `session start` の起動要求が失敗しても、セッションの確保は残ります。`startup.failed` を確認し、作業を中止する場合は出力された `id` で `session close` を実行してください。端末を使うコマンドの前には `session wait` で起動完了を確認してください。
