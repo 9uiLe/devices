@@ -2,6 +2,22 @@
 
 計測用ツールは Nix シェルが提供します。iOS は `./scripts/dev.sh`、Android は `./scripts/dev.sh --android` でシェルに入ってから計測します。
 
+## Android の操作応答
+
+Apple M1 Pro、Android Emulator 37.3.10（16970787）、API 32、1080 × 1920、480 dpi で、同じ検証用スナップショットから毎回新しいセッションを復元しました。変更前（`0533384`）の `-share-vid` と変更後の `streamScreenshot` を、先に実行する方式を組ごとに入れ替えて 10 組比較しました。いずれもリリース相当の最適化で、入力は同じ `LiveTouch` を使いました。
+
+| 操作から対応する画像を受け取るまで | 従来の中央値（範囲） | 変更後の中央値（範囲） | 短縮した組 |
+| --- | ---: | ---: | ---: |
+| 押下 | 57.53 ms（46.34～133.41） | 50.20 ms（39.74～53.36） | 8/10 |
+| 移動 | 80.84 ms（56.16～123.85） | 33.28 ms（29.84～34.79） | 10/10 |
+| 指を離す | 77.63 ms（45.59～100.97） | 33.44 ms（31.54～49.45） | 10/10 |
+
+黒い画面を受信後、押下で赤、移動で緑、解放で黒になるアプリに、直前の色を確認してから次の入力を送りました。全 20 回で端末内の入力ログと 3 回の色変化を確認しました。数値は Mac 側で入力を送る直前から画像を受信するまでです。連続ドラッグ中の全座標や Mac のディスプレイに実際に表示されるまでの時間は測っていません。
+
+起動開始から押下の反映までは 5.470 秒から 5.335 秒で、短縮は 6 組でした。起動時間の安定した短縮は確認できません。下記のコールド起動との比較は映像経路を変更する前の別の測定です。
+
+別のアプリで背景色を毎フレーム変え、左上に水色の目印を置きました。各方式で約 4 秒ずつ 2 回測り、従来は 241 枚と 242 枚、新方式は 242 枚ずつを受信しました。全画像で目印の色と位置、背景の 3 点の色の一致を確認しました。
+
 ## Android のセッション専用スナップショット
 
 Apple M1 Pro（10 コア、16 GB）、APFS、Android Emulator 37.3.10、API 32 Google APIs arm64 で計測しました。検証専用の AVD は 1080 × 1920、480 dpi、メモリ 2 GB です。タッチ検証用アプリをインストールした状態で Quick Boot を保存しました。保存にかかった時間は含みません。
@@ -126,7 +142,7 @@ mkdir -p .build/benchmarks
   -o .build/benchmarks/AndroidVideo.o
 /usr/bin/xcrun swiftc -O -swift-version 6 -I Sources/AndroidVideo/include .build/benchmarks/AndroidVideo.o \
   Sources/DevicesApp/AndroidFrames.swift Sources/DevicesApp/AndroidSharedVideo.swift \
-  scripts/AndroidFrameBenchmark.swift -o .build/benchmarks/android-frame-benchmark
+  scripts/AndroidFrameBenchmark.swift -lcurl -o .build/benchmarks/android-frame-benchmark
 .build/benchmarks/android-frame-benchmark "$(command -v adb)" "$emulator_id"
 ```
 

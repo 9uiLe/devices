@@ -26,6 +26,10 @@ enum ManagedDevices {
 
         func ownsConsole(_ serial: String, clientPort: UInt16? = nil) -> Bool {
             guard let port = UInt16(serial.dropFirst("emulator-".count)) else { return false }
+            return ownsSocket(port: port, clientPort: clientPort)
+        }
+
+        func ownsSocket(port: UInt16, clientPort: UInt16? = nil) -> Bool {
             let stride = MemoryLayout<proc_fdinfo>.stride
             let requiredBytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
             guard requiredBytes > 0 else { return false }

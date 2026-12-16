@@ -67,6 +67,7 @@ class DeviceCLIContract(unittest.TestCase):
         emulator = sdk / "emulator" / "emulator"
         adb = sdk / "platform-tools" / "adb"
         emulator.parent.mkdir(parents=True)
+        emulator.with_name("source.properties").write_text("Pkg.BuildId=16970787\n")
         adb.parent.mkdir()
         emulator.write_text(f"#!{sys.executable}\n" + """import json
 import os
@@ -265,6 +266,8 @@ fi
             self.assertEqual(launch["snapshot"], "template snapshot")
             self.assertIn("-no-snapshot-save", launch["args"])
             self.assertNotIn("-no-snapshot-load", launch["args"])
+            self.assertIn("-grpc-use-token", launch["args"])
+            self.assertEqual(launch["args"][launch["args"].index("-grpc") + 1], "0")
             self.assertEqual(original_snapshot.read_bytes(), b"template snapshot")
             self.assertEqual((private_avd / "snapshots/default_boot/snapshot.pb").read_text(),
                              "emulator updated snapshot")
@@ -304,6 +307,7 @@ fi
 
     def test_failed_android_start_removes_private_avd_and_honors_boot_flags(self):
         source, original_snapshot, probe, target = self.fake_android_sdk()
+        (self.sessions.parent / "sdk/emulator/source.properties").write_text("Pkg.BuildId=1\n")
         self.env["FAKE_EMULATOR_FAIL"] = "1"
         for options, compatible, cold in [(("--cold",), True, True),
                                             (("--full-hd",), True, False),
@@ -322,6 +326,8 @@ fi
                 private_home = Path(launch["avdHome"])
                 self.assertNotEqual(private_home, source)
                 self.assertFalse(private_home.exists())
+                self.assertNotIn("-grpc-use-token", launch["args"])
+                self.assertNotIn("-grpc", launch["args"])
                 self.assertEqual("-no-snapshot-load" in launch["args"], cold)
                 self.assertIn("-no-snapshot-save", launch["args"])
                 if "--full-hd" in options:

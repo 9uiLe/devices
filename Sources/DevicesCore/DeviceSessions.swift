@@ -648,6 +648,9 @@ public extension Devices {
             if (try? RustCore.call(.run(executable: emulator, arguments: ["-help-share-vid"]))) != nil {
                 arguments.append("-share-vid")
             }
+            if workspace != nil, AndroidVideoEndpoint.supports(emulator: emulator) {
+                arguments += ["-grpc-use-token", "-grpc", "0"]
+            }
             let restore = workspace?.canRestore ?? !fullHD
             if cold || !restore { arguments.append("-no-snapshot-load") }
             if fullHD { arguments += ["-skin", "1080x1920", "-prop", "qemu.sf.lcd_density=480"] }

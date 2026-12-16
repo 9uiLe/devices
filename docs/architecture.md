@@ -8,9 +8,15 @@ Android は同じポートを別の AVD が再利用できます。ポートか�
 
 ## Android のライブ映像
 
+セッション専用 AVD の起動時に、検証済みの Android Emulator 37.3.10（ビルド 16970787）だけで `-grpc-use-token -grpc 0` を有効にします。旧版では [Apple Silicon で MMAP 配信中に異常終了する報告](https://issuetracker.google.com/issues/537802959) があります。
+
+標準の縦向きでは [AndroidVideoEndpoint](../Sources/DevicesCore/AndroidVideoEndpoint.swift) が管理台帳と起動情報のプロセス、起動時刻、AVD 名、ポート、ビルドを照合します。接続先は `127.0.0.1` に限定し、プロキシとリダイレクトを無効にします。接続を受け付けたプロセスを確認してから認証トークンを送ります。
+
+[AndroidScreenStream](../Sources/DevicesApp/AndroidScreenStream.swift) は `streamScreenshot` で画面の更新通知を受け取り、専用の共有領域から原寸の RGBA 画像を読み取ります。ファイルは所有者だけが読み書きでき、最初の通知でファイル名を削除します。描画待ちは最新の 1 枚に制限します。接続できない場合、最初の画像を約 2 秒待っても届かない場合、配信が終了した場合、画像の形式や寸法が合わない場合は次の経路を使います。
+
 エミュレータが `-share-vid` をサポートしていれば、[共有メモリの読み取り処理](../Sources/DevicesApp/AndroidSharedVideo.swift) がポートに対応する領域を読み取り専用で開きます。端末の起動時刻より古いフレームや表示寸法と合わない領域は使いません。フレーム番号が変わったときだけ BGRA 画像をコピーし、画面の回転を反映します。コピー中に番号が変わった場合は次の画像を待ちます。描画待ちの画像は最新の 1 枚までです。
 
-共有メモリが利用できない場合は従来の ADB 転送を使います。タッチ座標はどちらも Android の表示サイズを基準にします。
+共有メモリが利用できない場合は従来の ADB 転送を使います。タッチ座標はすべての経路で Android の表示サイズを基準にします。
 
 ## AXe の応答待ち
 
