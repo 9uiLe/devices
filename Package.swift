@@ -20,5 +20,6 @@ let package = Package(
                 linkerSettings: [.unsafeFlags(["-L", rustLibrary]), .linkedLibrary("devices_core")]),
         .executableTarget(name: "DevicesCLI", dependencies: ["DevicesCore"]),
         .executableTarget(name: "DevicesApp", dependencies: ["DevicesCore"]),
+        .testTarget(name: "DevicesAppTests", dependencies: ["DevicesApp"]),
     ]
 )

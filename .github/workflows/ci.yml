@@ -39,5 +39,7 @@ jobs:
           ./scripts/build-core.sh
       - name: Build the app and CLI
         run: xcrun swift build -c release
+      - name: Test preview input and rendering
+        run: xcrun swift test
       - name: Test the CLI and session isolation
         run: python3 scripts/test-cli-contract.py .build/release/devices

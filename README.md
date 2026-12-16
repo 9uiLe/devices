@@ -20,13 +20,15 @@ Android も操作する場合は `./scripts/dev.sh --android` で入り直しま
 
 Xcode 27（ビルド `27A266a`）と iOS 27.0 ランタイム（`24A434`）は Apple の配布物をホストに用意します。Xcode が既定の場所以外にある場合は `DEVELOPER_DIR` を指定します。`./scripts/check-toolchain.sh --ios` でランタイムのビルド番号を確認できます。
 
-左の一覧からセッションを開き、中央の映像で端末を操作します。ミラーをクリックするとタップになり、ドラッグするとスワイプになります。
+左の一覧からセッションを開き、中央の映像で端末を操作します。ミラーをクリックするとタップになります。ドラッグすると、押した位置から離した位置まで、移動中の座標も端末に送ります。
 
 端末の右にある外観ボタンを押すと、端末のライトとダークが切り替わります。録画ボタンを押すと録画が始まり、同じ位置の停止ボタンを押すと保存先を選べます。保存形式は iOS が MOV、Android が MP4 です。Android の録画ツールに上限がある場合、上限に達した時点で保存先を選べます。
 
-iOS のミラーは CoreSimulator の描画バッファを Metal に渡します。タップ、スワイプ、文字入力と UI ツリー取得には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
+ドラッグ中は、iOS では SimulatorKit、Android では接続を維持した ADB シェルから座標を送ります。接続できない場合は、ボタンを離してからタップやスワイプを送ります。
 
-Android のライブ映像は非圧縮 RGB フレームを受信します。長辺は単体表示で最大 640 px、グループ表示で最大 512 px です。PNG 保存には端末の解像度を使います。ライブ経路が失敗した場合はスクリーンショットを定期取得します。性能と再現手順は [単体表示の計測](docs/performance.md) と [4 台の計測](docs/multi-device-performance.md) を参照してください。
+iOS のミラーは CoreSimulator の描画バッファを Metal に渡します。操作座標の取得、文字入力、UI ツリー取得、従来方式での入力には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
+
+Android のライブ映像は非圧縮 RGB フレームを受信します。長辺は単体表示で最大 1280 px、ペア表示で最大 960 px です。PNG 保存には端末の解像度を使います。ライブ経路が失敗した場合はスクリーンショットを定期取得します。性能と再現手順は [単体表示の計測](docs/performance.md) と [4 台の計測](docs/multi-device-performance.md) を参照してください。
 
 ## CLI で端末を指定する
 

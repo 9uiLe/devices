@@ -1,4 +1,5 @@
 #import "SimulatorDisplay.h"
+#import <dlfcn.h>
 
 @protocol SimulatorDisplayDescriptor <NSObject>
 - (id)state;
@@ -13,6 +14,9 @@
 - (id)defaultDeviceSetWithError:(NSError **)error;
 - (NSArray *)devices;
 - (NSUUID *)UDID;
+- (id)initWithDevice:(id)device error:(NSError **)error;
+- (void)sendWithMessage:(void *)message freeWhenDone:(BOOL)freeWhenDone
+        completionQueue:(dispatch_queue_t)queue completion:(void (^)(NSError *))completion;
 - (id)io;
 - (NSArray *)ioPorts;
 - (int)displayClass;
@@ -30,49 +34,55 @@
     NSUUID *_token;
 }
 
++ (id)deviceWithDeveloperDirectory:(NSString *)developerDirectory identifier:(NSUUID *)identifier error:(NSError **)error
+{
+    NSBundle *bundle = [NSBundle bundleWithPath:@"/Library/Developer/PrivateFrameworks/CoreSimulator.framework"];
+    if (![bundle loadAndReturnError:error]) {
+        if (bundle && error && *error) { return nil; }
+        return [self failedWithMessage:@"CoreSimulator is unavailable." error:error];
+    }
+
+    Class service = NSClassFromString(@"SimServiceContext");
+    id context = [service sharedServiceContextForDeveloperDir:developerDirectory error:error];
+    if (!context) { return [self failedWithMessage:@"Cannot connect to CoreSimulator." error:error]; }
+    id deviceSet = [context defaultDeviceSetWithError:error];
+    if (!deviceSet) { return [self failedWithMessage:@"Cannot open the default simulator set." error:error]; }
+
+    for (id device in [deviceSet devices]) {
+        if ([[device UDID] isEqual:identifier]) { return device; }
+    }
+    return [self failedWithMessage:@"Simulator not found." error:error];
+}
+
 + (instancetype)openWithDeveloperDirectory:(NSString *)developerDirectory
                          deviceIdentifier:(NSUUID *)identifier
                                     frame:(SimulatorDisplayFrame)frame
                                     error:(NSError **)error
 {
     @try {
-        NSBundle *bundle = [NSBundle bundleWithPath:@"/Library/Developer/PrivateFrameworks/CoreSimulator.framework"];
-        if (![bundle loadAndReturnError:error]) {
-            if (bundle && error && *error) { return nil; }
-            return [self failedWithMessage:@"CoreSimulator is unavailable." error:error];
-        }
+        id device = [self deviceWithDeveloperDirectory:developerDirectory identifier:identifier error:error];
+        if (!device) { return nil; }
+        for (id<SimulatorDisplayPort> port in [[device io] ioPorts]) {
+            NSObject<SimulatorDisplayDescriptor> *candidate = [port descriptor];
+            if (![candidate respondsToSelector:@selector(registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:)]) { continue; }
+            id state = [candidate state];
+            if (![state respondsToSelector:@selector(displayClass)] || [state displayClass] != 0) { continue; }
 
-        Class service = NSClassFromString(@"SimServiceContext");
-        id context = [service sharedServiceContextForDeveloperDir:developerDirectory error:error];
-        if (!context) { return [self failedWithMessage:@"Cannot connect to CoreSimulator." error:error]; }
-        id deviceSet = [context defaultDeviceSetWithError:error];
-        if (!deviceSet) { return [self failedWithMessage:@"Cannot open the default simulator set." error:error]; }
+            SimulatorDisplayCapture *capture = [SimulatorDisplayCapture new];
+            capture->_descriptor = candidate;
+            capture->_token = [NSUUID UUID];
+            dispatch_queue_attr_t attributes = dispatch_queue_attr_make_with_qos_class(
+                DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+            dispatch_queue_t queue = dispatch_queue_create("local.devices.simulator.display", attributes);
+            __block id currentSurface = [candidate framebufferSurface];
 
-        for (id device in [deviceSet devices]) {
-            if (![[device UDID] isEqual:identifier]) { continue; }
-            for (id<SimulatorDisplayPort> port in [[device io] ioPorts]) {
-                NSObject<SimulatorDisplayDescriptor> *candidate = [port descriptor];
-                if (![candidate respondsToSelector:@selector(registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:)]) { continue; }
-                id state = [candidate state];
-                if (![state respondsToSelector:@selector(displayClass)] || [state displayClass] != 0) { continue; }
-
-                SimulatorDisplayCapture *capture = [SimulatorDisplayCapture new];
-                capture->_descriptor = candidate;
-                capture->_token = [NSUUID UUID];
-                dispatch_queue_attr_t attributes = dispatch_queue_attr_make_with_qos_class(
-                    DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
-                dispatch_queue_t queue = dispatch_queue_create("local.devices.simulator.display", attributes);
-                __block id currentSurface = [candidate framebufferSurface];
-
-                [candidate registerScreenCallbacksWithUUID:capture->_token callbackQueue:queue frameCallback:^{
-                    if (currentSurface) { frame((__bridge IOSurfaceRef)currentSurface); }
-                } surfacesChangedCallback:^(id surface, id masked) {
-                    currentSurface = surface;
-                    if (currentSurface) { frame((__bridge IOSurfaceRef)currentSurface); }
-                } propertiesChangedCallback:^(id properties) {}];
-                return capture;
-            }
-            break;
+            [candidate registerScreenCallbacksWithUUID:capture->_token callbackQueue:queue frameCallback:^{
+                if (currentSurface) { frame((__bridge IOSurfaceRef)currentSurface); }
+            } surfacesChangedCallback:^(id surface, id masked) {
+                currentSurface = surface;
+                if (currentSurface) { frame((__bridge IOSurfaceRef)currentSurface); }
+            } propertiesChangedCallback:^(id properties) {}];
+            return capture;
         }
         return [self failedWithMessage:@"No compatible simulator display was found." error:error];
     } @catch (NSException *exception) {
@@ -80,7 +90,7 @@
     }
 }
 
-+ (instancetype)failedWithMessage:(NSString *)message error:(NSError **)error
++ (id)failedWithMessage:(NSString *)message error:(NSError **)error
 {
     if (error) {
         *error = [NSError errorWithDomain:@"Devices.SimulatorDisplay" code:1
@@ -109,4 +119,64 @@
 #endif
 }
 
+@end
+
+// SimulatorKit takes a point in the supplied display bounds and encodes the touch itself.
+typedef void *(*MouseMessage)(const CGPoint *, const CGPoint *, NSInteger, NSInteger, NSInteger, CGSize);
+
+@implementation SimulatorTouch {
+    id _client;
+    MouseMessage _message;
+}
+
++ (instancetype)openWithDeveloperDirectory:(NSString *)directory deviceIdentifier:(NSUUID *)identifier
+                                    error:(NSError **)error
+{
+    @try {
+        id device = [SimulatorDisplayCapture deviceWithDeveloperDirectory:directory identifier:identifier error:error];
+        if (!device) { return nil; }
+        NSString *kit = [[directory stringByDeletingLastPathComponent]
+                         stringByAppendingPathComponent:@"SharedFrameworks/SimulatorKit.framework"];
+        NSBundle *bundle = [NSBundle bundleWithPath:kit];
+        if (![bundle loadAndReturnError:error]) { return nil; }
+        Class clientClass = NSClassFromString(@"SimulatorKit.SimDeviceLegacyHIDClient");
+        MouseMessage message = dlsym(RTLD_DEFAULT, "IndigoHIDMessageForMouseNSEvent");
+        if (!message || ![clientClass instancesRespondToSelector:@selector(initWithDevice:error:)] ||
+            ![clientClass instancesRespondToSelector:@selector(sendWithMessage:freeWhenDone:completionQueue:completion:)]) {
+            return [SimulatorDisplayCapture failedWithMessage:@"Simulator touch input is unavailable." error:error];
+        }
+        SimulatorTouch *touch = [SimulatorTouch new];
+        touch->_message = message;
+        touch->_client = [[clientClass alloc] initWithDevice:device error:error];
+        return touch->_client ? touch : nil;
+    } @catch (NSException *exception) {
+        return [SimulatorDisplayCapture failedWithMessage:exception.reason ?: @"Cannot open simulator input." error:error];
+    }
+}
+
+- (BOOL)sendPoint:(CGPoint)point size:(CGSize)size lifted:(BOOL)lifted error:(NSError **)error
+{
+    @try {
+        // A held contact uses repeated left-button downs until the final up.
+        void *message = _message(&point, NULL, 0x32, lifted ? 2 : 1, 0, size);
+        if (!message) { return NO; }
+        dispatch_semaphore_t sent = dispatch_semaphore_create(0);
+        __block NSError *failure;
+        [_client sendWithMessage:message freeWhenDone:YES
+                 completionQueue:dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0)
+                      completion:^(NSError *result) {
+            failure = result;
+            dispatch_semaphore_signal(sent);
+        }];
+        if (dispatch_semaphore_wait(sent, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) {
+            [SimulatorDisplayCapture failedWithMessage:@"Simulator touch timed out." error:error];
+            return NO;
+        }
+        if (failure && error) { *error = failure; }
+        return failure == nil;
+    } @catch (NSException *exception) {
+        [SimulatorDisplayCapture failedWithMessage:exception.reason ?: @"Simulator touch failed." error:error];
+        return NO;
+    }
+}
 @end
