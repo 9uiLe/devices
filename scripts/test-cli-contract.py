@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -5,6 +6,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from uuid import uuid4
@@ -27,12 +29,12 @@ class DeviceCLIContract(unittest.TestCase):
         }
         self.env.pop("DEVICES_SESSION_ID", None)
 
-    def saved_session(self, created=1, lease=None):
+    def saved_session(self, created=1, lease=None, members=None):
         self.sessions.mkdir(exist_ok=True)
         session_id = str(uuid4()).upper()
         session = {
             "id": session_id, "name": "Android test", "createdAt": created, "leaseUntil": lease,
-            "members": [{"id": "android:emulator-5554", "name": "TestAVD"}],
+            "members": members or [{"id": "android:emulator-5554", "name": "TestAVD"}],
             "startup": {"submitted": {}}, "usesManagedDevices": True,
         }
         (self.sessions / f"{session_id}.json").write_text(json.dumps(session))
@@ -130,36 +132,20 @@ elif sys.argv[3:] == ["emu", "avd", "name"]:
                 self.fail("All emulator console ports are in use.")
         return avd_home, snapshot / "snapshot.pb", probe, f"avd:TestAVD@{port}"
 
-    def test_unresponsive_axe_is_reaped_once_and_the_next_command_can_run(self):
-        self.state.mkdir(parents=True)
-        udid = str(uuid4()).upper()
-        target = "simulator:" + udid
-        (self.state / "ManagediOS.json").write_text(json.dumps([udid]))
-        axe = self.state / "fake-axe"
-        axe.write_text("""#!/bin/sh
-echo "$1 $$" >> "$0.calls"
-if [ "$1" != swipe ]; then
-    trap '' TERM
-    exec /bin/sleep 10
-fi
-""")
-        axe.chmod(0o700)
-        self.env["DEVICES_AXE"] = str(axe)
-        commands = [("home", target), ("tap", target, "--label", "private label")]
-        children = [subprocess.Popen([CLI, *args], env=self.env, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, text=True) for args in commands]
-        results = [child.communicate(timeout=15) for child in children]
-        for child, (_, error) in zip(children, results):
-            self.assertNotEqual(child.returncode, 0, error)
-            self.assertIn("timed out", error)
-            self.assertNotIn("private label", error)
-        calls = Path(str(axe) + ".calls").read_text().splitlines()
-        self.assertCountEqual([line.split()[0] for line in calls], ["button", "tap"])
-        for line in calls:
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(line.split()[1]), 0)
-        followup = self.cli("swipe", target, "0", "0", "1", "1")
-        self.assertEqual(followup.returncode, 0, followup.stderr)
+    def test_simulator_automation_rejects_unmanaged_targets_without_disclosing_input(self):
+        target = "simulator:" + str(uuid4()).upper()
+        for args in [("home", target), ("tap", target, "--label", "private label"),
+                     ("tap", target, "--id", "private id"), ("swipe", target, "0", "0", "1", "1")]:
+            result = self.cli(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not managed", result.stderr)
+            self.assertNotIn("private", result.stderr)
+        self.assertFalse((self.state / "SimulatorAutomation").exists())
+
+    def test_diagnostics_obey_session_scope(self):
+        session = self.saved_session()
+        self.rejected("session", "exec", session, "--", CLI, "diagnose", "android:emulator-5556",
+                      reason="outside session")
 
     def test_inspection_only_accepts_assigned_simulators_and_known_features(self):
         target = "simulator:" + str(uuid4()).upper()
@@ -339,6 +325,95 @@ fi
                 self.output("session", "close", session["id"])
                 probe.unlink()
 
+    def session_record(self, session_id):
+        return next(session for session in self.output("session", "list") if session["id"] == session_id)
+
+    def wait_for(self, predicate):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.05)
+        self.fail("Timed out waiting for the session command")
+
+    def stop_session_command(self, process):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+
+    def test_e2e_excludes_manual_input_only_for_the_target_session(self):
+        target = self.saved_session(members=[
+            {"id": "simulator:fixture", "name": "Test iOS"},
+            {"id": "android:emulator-5554", "name": "TestAVD"},
+        ])
+        other = self.saved_session(members=[{"id": "simulator:other", "name": "Other iOS"}])
+        started = self.sessions / "started"
+        finish = self.sessions / "finish"
+        expected = f"{target}\nsimulator:fixture\nandroid:emulator-5554\nemulator-5554\n"
+        script = r'''
+printf '%s\n' "$DEVICES_SESSION_ID" "$DEVICES_IOS_ID" "$DEVICES_ANDROID_ID" "$ANDROID_SERIAL" > started
+while [ ! -f finish ]; do sleep 0.05; done
+'''
+        with (self.sessions / f"manual-{target}.lock").open("w") as manual:
+            fcntl.flock(manual, fcntl.LOCK_SH)
+            process = subprocess.Popen([CLI, "session", "e2e", target, "--", "/bin/sh", "-c", script],
+                                       env=self.env, cwd=self.sessions)
+            try:
+                self.wait_for(lambda: self.session_record(target).get("hasE2ECommand"))
+                self.assertFalse(started.exists())
+                self.assertFalse(self.session_record(other).get("hasE2ECommand"))
+                self.assertEqual(self.cli("session", "exec", other, "--", "/usr/bin/true").returncode, 0)
+                for verb in ("release", "close"):
+                    self.rejected("session", verb, target, reason="active command")
+                self.rejected("session", "exec", target, "--", "/usr/bin/true", reason="active command")
+                fcntl.flock(manual, fcntl.LOCK_UN)
+                self.wait_for(lambda: started.exists() and started.read_text() == expected)
+                finish.touch()
+                self.assertEqual(process.wait(timeout=10), 0)
+                self.assertFalse(self.session_record(target).get("hasE2ECommand"))
+            finally:
+                fcntl.flock(manual, fcntl.LOCK_UN)
+                self.stop_session_command(process)
+
+    def test_e2e_releases_locks_on_failure_and_cancellation(self):
+        target = self.saved_session()
+        prefix = ("session", "e2e", target, "--")
+        self.assertEqual(self.cli(*prefix, "/bin/sh", "-c", "exit 37").returncode, 37)
+        self.assertFalse(self.session_record(target).get("hasE2ECommand"))
+        process = subprocess.Popen([
+            CLI, *prefix, "/bin/sh", "-c", "trap '' TERM; touch started; while :; do sleep 1; done",
+        ], env=self.env, cwd=self.sessions)
+        try:
+            self.wait_for(lambda: (self.sessions / "started").exists())
+            process.terminate()
+            self.assertEqual(process.wait(timeout=10), 143)
+        finally:
+            self.stop_session_command(process)
+        self.assertFalse(self.session_record(target).get("hasE2ECommand"))
+        self.assertEqual(self.cli("session", "exec", target, "--", "/usr/bin/true").returncode, 0)
+        self.output("session", "release", target)
+
+    def test_cancelling_e2e_while_manual_input_drains_does_not_run_the_command(self):
+        target = self.saved_session()
+        with (self.sessions / f"manual-{target}.lock").open("w") as manual:
+            fcntl.flock(manual, fcntl.LOCK_SH)
+            process = subprocess.Popen([
+                CLI, "session", "e2e", target, "--", "/usr/bin/touch", "started",
+            ], env=self.env, cwd=self.sessions)
+            try:
+                self.wait_for(lambda: self.session_record(target).get("hasE2ECommand"))
+                process.terminate()
+                self.assertEqual(process.wait(timeout=10), 143)
+                self.assertFalse(self.session_record(target).get("hasE2ECommand"))
+                self.assertFalse((self.sessions / "started").exists())
+                self.output("session", "release", target)
+            finally:
+                self.stop_session_command(process)
+
     def test_slim_close_rejects_a_simulator_not_owned_by_the_session(self):
         session_id = self.saved_session()
         session_file = self.sessions / f"{session_id}.json"
@@ -392,6 +467,8 @@ fi
                               env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as agent:
             try:
                 self.assertEqual(agent.stdout.readline().strip(), "ready")
+                self.assertTrue(self.session_record(original).get("hasAgentCommand"))
+                self.assertFalse(self.session_record(original).get("hasE2ECommand"))
                 self.rejected("session", "close", original, reason="active command")
             finally:
                 agent.communicate("done\n", timeout=10)

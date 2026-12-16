@@ -16,7 +16,6 @@ case "${1:-}" in
         "${DEVICES_CARGO:?}" --version
         "${DEVICES_RUSTC:?}" --version
         python3 --version
-        "${DEVICES_AXE:?}" --version
         ;;
     --ios)
         /usr/bin/xcrun simctl list runtimes available | awk -v build="$expected_ios" '

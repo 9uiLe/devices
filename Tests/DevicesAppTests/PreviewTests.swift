@@ -7,7 +7,7 @@ struct PreviewTests {
     private let view = CGSize(width: 360, height: 640)
     private let display = CGSize(width: 720, height: 1280)
 
-    @Test func simulatorCanDragAsSoonAsAFrameArrivesWithoutAXe() async throws {
+    @Test func simulatorCanDragAsSoonAsAFrameArrivesWithoutAutomation() async throws {
         let frame = CGSize(width: 1206, height: 2622)
         let target = try #require(PreviewInput.targetSize(for: .simulator, frame: frame, display: nil))
         let input = PreviewInput()
@@ -18,8 +18,8 @@ struct PreviewTests {
         let stroke = try #require(await strokes.next())
         #expect(stroke.start.x == 603 && stroke.start.y == 1311)
         #expect(stroke.target == frame)
-        let fallback = stroke.fallbackPoint(stroke.start, display: CGSize(width: 402, height: 874))
-        #expect(fallback.x == 201 && fallback.y == 437)
+        let fallback = stroke.normalized(stroke.start)
+        #expect(fallback.x == 0.5 && fallback.y == 0.5)
     }
 
     @Test func androidMapsScaledFramesToTheOrientedDeviceDisplay() {

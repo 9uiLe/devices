@@ -1,8 +1,9 @@
+mod deadline;
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
 use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Mutex, OnceLock};
 use std::{
     collections::{HashMap, HashSet},
     thread,
@@ -11,8 +12,6 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 
-mod axe;
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Request {
@@ -20,11 +19,9 @@ enum Request {
         executable: String,
         arguments: Vec<String>,
     },
-    Axe {
+    Probe {
         executable: String,
         arguments: Vec<String>,
-        #[serde(rename = "inputBytes")]
-        input_bytes: Option<usize>,
     },
     Spawn {
         executable: String,
@@ -43,11 +40,6 @@ enum Request {
     CreateGroup {
         name: String,
         members: Vec<Member>,
-    },
-    Execute {
-        jobs: Vec<Job>,
-        adb: Option<String>,
-        axe: Option<String>,
     },
 }
 
@@ -68,163 +60,10 @@ struct Device {
     is_ready: bool,
 }
 
-impl Device {
-    fn id(&self) -> String {
-        let platform = match self.platform {
-            Platform::Simulator => "simulator",
-            Platform::Android => "android",
-        };
-        format!("{platform}:{}", self.identifier)
-    }
-}
-
 #[derive(Deserialize, Serialize)]
 struct Member {
     id: String,
     name: String,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Job {
-    member: Member,
-    device: Option<Device>,
-    action: Action,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum Action {
-    Home {},
-    Appearance {
-        dark: bool,
-    },
-    Tap {
-        x: u32,
-        y: u32,
-    },
-    Swipe {
-        x: u32,
-        y: u32,
-        end_x: u32,
-        end_y: u32,
-    },
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-enum Outcome {
-    Completed {},
-    Unavailable { reason: String },
-    Failed { reason: String },
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Receipt {
-    member: Member,
-    outcome: Outcome,
-    started_after_ms: Option<f64>,
-    finished_after_ms: Option<f64>,
-}
-
-struct PreparedOperation {
-    program: Program,
-    arguments: Vec<String>,
-}
-
-enum Program {
-    Axe(String),
-    Other(String),
-}
-
-impl PreparedOperation {
-    fn new(job: &Job, adb: Option<&str>, axe: Option<&str>) -> Result<Self> {
-        let device = job
-            .device
-            .as_ref()
-            .ok_or("Device is not in the inventory.")?;
-        if device.id() != job.member.id
-            || (matches!(device.platform, Platform::Android) && device.name != job.member.name)
-        {
-            return Err("The device at this address has changed.".into());
-        }
-        if !device.is_ready {
-            return Err(format!("Device is not ready ({0}).", device.state));
-        }
-        let (program, arguments) = match (&job.action, device.platform) {
-            (Action::Appearance { dark }, Platform::Simulator) => (
-                Program::Other("/usr/bin/xcrun".into()),
-                args(&[
-                    "simctl",
-                    "ui",
-                    &device.identifier,
-                    "appearance",
-                    if *dark { "dark" } else { "light" },
-                ]),
-            ),
-            (action, Platform::Simulator) => {
-                let mut arguments = match action {
-                    Action::Home {} => args(&["button", "home"]),
-                    Action::Tap { x, y } => {
-                        args(&["tap", "-x", &x.to_string(), "-y", &y.to_string()])
-                    }
-                    Action::Swipe { x, y, end_x, end_y } => args(&[
-                        "swipe",
-                        "--start-x",
-                        &x.to_string(),
-                        "--start-y",
-                        &y.to_string(),
-                        "--end-x",
-                        &end_x.to_string(),
-                        "--end-y",
-                        &end_y.to_string(),
-                    ]),
-                    Action::Appearance { .. } => unreachable!(),
-                };
-                arguments.extend(args(&["--udid", &device.identifier]));
-                (
-                    Program::Axe(axe.ok_or("AXe is required for simulator input.")?.into()),
-                    arguments,
-                )
-            }
-            (action, Platform::Android) => {
-                let mut arguments = args(&["-s", &device.identifier, "shell"]);
-                let shell = match action {
-                    Action::Home {} => args(&["input", "keyevent", "KEYCODE_HOME"]),
-                    Action::Appearance { dark } => {
-                        args(&["cmd", "uimode", "night", if *dark { "yes" } else { "no" }])
-                    }
-                    Action::Tap { x, y } => args(&["input", "tap", &x.to_string(), &y.to_string()]),
-                    Action::Swipe { x, y, end_x, end_y } => args(&[
-                        "input",
-                        "swipe",
-                        &x.to_string(),
-                        &y.to_string(),
-                        &end_x.to_string(),
-                        &end_y.to_string(),
-                    ]),
-                };
-                arguments.extend(shell);
-                (
-                    Program::Other(adb.ok_or("adb is required for Android emulator input.")?.into()),
-                    arguments,
-                )
-            }
-        };
-        Ok(Self { program, arguments })
-    }
-
-    fn execute(self) -> Outcome {
-        let result = match &self.program {
-            Program::Axe(executable) => axe::run(executable, &self.arguments, None),
-            Program::Other(executable) => run(executable, &self.arguments),
-        };
-        match result {
-            Ok(_) => Outcome::Completed {},
-            Err(reason) => Outcome::Failed { reason },
-        }
-    }
 }
 
 fn unique_members<'a>(members: impl Iterator<Item = &'a Member>) -> Result<()> {
@@ -235,82 +74,6 @@ fn unique_members<'a>(members: impl Iterator<Item = &'a Member>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn execute_jobs(jobs: Vec<Job>, adb: Option<&str>, axe: Option<&str>) -> Result<Vec<Receipt>> {
-    unique_members(jobs.iter().map(|job| &job.member))?;
-    if jobs.is_empty() {
-        return Err("Select at least one device.".into());
-    }
-    let origin = Instant::now();
-    if jobs.len() == 1 {
-        let job = jobs.into_iter().next().unwrap();
-        return Ok(vec![execute_job(job, adb, axe, origin)]);
-    }
-
-    let start = Mutex::new(());
-    thread::scope(|scope| {
-        let release = start.lock().unwrap();
-        let workers = jobs
-            .into_iter()
-            .map(|job| {
-                let start = &start;
-                scope.spawn(move || {
-                    drop(start.lock().unwrap());
-                    execute_job(job, adb, axe, origin)
-                })
-            })
-            .collect::<Vec<_>>();
-        drop(release);
-        workers
-            .into_iter()
-            .map(|worker| {
-                worker
-                    .join()
-                    .map_err(|_| "A device worker stopped unexpectedly.".into())
-            })
-            .collect()
-    })
-}
-
-fn execute_job(job: Job, adb: Option<&str>, axe: Option<&str>, origin: Instant) -> Receipt {
-    let (outcome, started_after_ms, finished_after_ms) =
-        match PreparedOperation::new(&job, adb, axe) {
-            Ok(operation) => {
-                let target = device_lock(job.member.id.clone());
-                let _guard = target.lock().unwrap_or_else(|error| error.into_inner());
-                let started = origin.elapsed().as_secs_f64() * 1000.0;
-                let outcome = operation.execute();
-                (
-                    outcome,
-                    Some(started),
-                    Some(origin.elapsed().as_secs_f64() * 1000.0),
-                )
-            }
-            Err(reason) => (Outcome::Unavailable { reason }, None, None),
-        };
-    Receipt {
-        member: job.member,
-        outcome,
-        started_after_ms,
-        finished_after_ms,
-    }
-}
-
-fn device_lock(id: String) -> Arc<Mutex<()>> {
-    type Locks = HashMap<String, Weak<Mutex<()>>>;
-    static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
-    let mut locks = LOCKS
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if let Some(lock) = locks.get(&id).and_then(Weak::upgrade) {
-        return lock;
-    }
-    locks.retain(|_, lock| lock.strong_count() != 0);
-    let lock = Arc::new(Mutex::new(()));
-    locks.insert(id, Arc::downgrade(&lock));
-    lock
 }
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -341,8 +104,8 @@ fn simctl_script() -> Option<String> {
     (header == *b"#!/bin/bash\n").then_some(path)
 }
 
-fn run(executable: &str, arguments: &[String]) -> Result<Vec<u8>> {
-    let mut command = if executable == "/usr/bin/xcrun"
+fn command(executable: &str, arguments: &[String]) -> Command {
+    if executable == "/usr/bin/xcrun"
         && arguments.first().is_some_and(|arg| arg == "simctl")
         && let Some(script) = simctl_script()
     {
@@ -353,12 +116,36 @@ fn run(executable: &str, arguments: &[String]) -> Result<Vec<u8>> {
         let mut command = Command::new(executable);
         command.args(arguments);
         command
-    };
-    let output = command
+    }
+}
+
+fn run(executable: &str, arguments: &[String]) -> Result<Vec<u8>> {
+    let output = command(executable, arguments)
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("{executable}: {error}"))?;
     command_output(executable, output)
+}
+
+#[cfg(test)]
+#[test]
+fn run_captures_concurrent_output_and_returns_exit_diagnostics() {
+    let output = run(
+        "/bin/sh",
+        &args(&[
+            "-c",
+            "dd if=/dev/zero bs=65536 count=32 2>/dev/null & \
+             dd if=/dev/zero bs=65536 count=32 >&2 2>/dev/null & wait",
+        ]),
+    )
+    .unwrap();
+    assert_eq!(output, vec![0; 2 * 1024 * 1024]);
+
+    let result = run(
+        "/bin/sh",
+        &args(&["-c", "printf 'stdout'; printf ' stderr\n' >&2; exit 2"]),
+    );
+    assert_eq!(result, Err("stderr".to_string()));
 }
 
 fn command_output(executable: &str, output: Output) -> Result<Vec<u8>> {
@@ -669,11 +456,14 @@ fn dispatch(request: &[u8]) -> Result<Vec<u8>> {
             executable,
             arguments,
         } => run(&executable, &arguments),
-        Request::Axe {
+        Request::Probe {
             executable,
             arguments,
-            input_bytes,
-        } => axe::run(&executable, &arguments, input_bytes),
+        } => deadline::run_with_timeout(
+            command(&executable, &arguments),
+            "Input probe",
+            Duration::from_secs(5),
+        ),
         Request::Spawn {
             executable,
             arguments,
@@ -725,9 +515,6 @@ fn dispatch(request: &[u8]) -> Result<Vec<u8>> {
                 return Err("Enter a group name and select at least two devices.".into());
             }
             encode(Group { name, members })
-        }
-        Request::Execute { jobs, adb, axe } => {
-            encode(execute_jobs(jobs, adb.as_deref(), axe.as_deref())?)
         }
     }
 }

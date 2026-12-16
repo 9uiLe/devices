@@ -5,28 +5,6 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub(super) fn run(
-    executable: &str,
-    arguments: &[String],
-    input_bytes: Option<usize>,
-) -> Result<Vec<u8>> {
-    let (operation, timeout) = match arguments.first().map(String::as_str) {
-        Some("button") => ("button", Duration::from_secs(5)),
-        Some("tap") => ("tap", Duration::from_secs(5)),
-        Some("swipe") => ("swipe", Duration::from_secs(5)),
-        Some("describe-ui") => ("describe-ui", Duration::from_secs(10)),
-        Some("type") => {
-            let extra_ms = input_bytes
-                .unwrap_or_default()
-                .saturating_mul(6)
-                .min(20_000);
-            ("type", Duration::from_millis(10_000 + extra_ms as u64))
-        }
-        _ => ("command", Duration::from_secs(5)),
-    };
-    run_with_timeout(executable, arguments, operation, timeout)
-}
-
 fn capture() -> io::Result<(UnixStream, Stdio)> {
     // Nonblocking reads let us stop even if a descendant inherits a writer.
     let (reader, writer) = UnixStream::pair()?;
@@ -63,22 +41,23 @@ fn read_available(
     }
 }
 
-fn run_with_timeout(
-    executable: &str,
-    arguments: &[String],
+pub(super) fn run_with_timeout(
+    mut command: Command,
     operation: &str,
     timeout: Duration,
 ) -> Result<Vec<u8>> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let executable = name.as_str();
     let process_error = |error| format!("{executable}: {error}");
     let (stdout, stdout_writer) = capture().map_err(process_error)?;
     let (stderr, stderr_writer) = capture().map_err(process_error)?;
-    let mut child = Command::new(executable)
-        .args(arguments)
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(stdout_writer)
         .stderr(stderr_writer)
         .spawn()
         .map_err(process_error)?;
+    drop(command);
     let deadline = Instant::now() + timeout;
     let mut stdout_reader = Some(stdout);
     let mut stderr_reader = Some(stderr);
@@ -107,7 +86,7 @@ fn run_with_timeout(
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(format!(
-                    "AXe {operation} timed out after {} seconds. Check that the simulator is responsive before trying again.",
+                    "{operation} timed out after {} seconds. Check that the device is responsive before trying again.",
                     timeout.as_secs_f64()
                 ));
             }
@@ -131,10 +110,18 @@ fn run_with_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Action, Device, Job, Member, Outcome, Platform, args, device_lock, execute_job};
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+    use crate::args;
+
+    fn run_with_timeout(
+        executable: &str,
+        arguments: &[String],
+        operation: &str,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        let mut command = Command::new(executable);
+        command.args(arguments);
+        super::run_with_timeout(command, operation, timeout)
+    }
 
     #[test]
     fn times_out_when_the_child_closes_output_and_stalls() {
@@ -146,7 +133,7 @@ mod tests {
             Duration::from_millis(50),
         )
         .unwrap_err();
-        assert!(error.starts_with("AXe type timed out"));
+        assert!(error.starts_with("type timed out"));
         assert!(!error.contains("private input"));
         assert!(start.elapsed() < Duration::from_secs(2));
         assert_eq!(
@@ -175,7 +162,7 @@ mod tests {
             other.kill().unwrap();
             other.wait().unwrap();
         }
-        assert!(result.unwrap_err().starts_with("AXe describe-ui timed out"));
+        assert!(result.unwrap_err().starts_with("describe-ui timed out"));
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(other_running);
     }
@@ -201,58 +188,5 @@ mod tests {
             Duration::from_secs(2),
         );
         assert_eq!(result, Err("stderr".to_string()));
-    }
-
-    #[test]
-    fn simulator_job_reaps_axe_and_releases_its_device_lock() {
-        let temp = Command::new("/usr/bin/mktemp").arg("-d").output().unwrap();
-        assert!(temp.status.success());
-        let directory = PathBuf::from(String::from_utf8(temp.stdout).unwrap().trim());
-        let fake = directory.join("custom-executable");
-        let pid_file = directory.join("pid");
-        fs::write(
-            &fake,
-            "#!/bin/sh\ncase \"$1\" in\nbutton) echo \"$$\" > \"${0%/*}/pid\"; exec /bin/sleep 20;;\nesac\n",
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-        let job = |action| Job {
-            member: Member {
-                id: "simulator:test-axe-timeout".into(),
-                name: "Test".into(),
-            },
-            device: Some(Device {
-                identifier: "test-axe-timeout".into(),
-                name: "Test".into(),
-                platform: Platform::Simulator,
-                state: "Booted".into(),
-                is_ready: true,
-            }),
-            action,
-        };
-        let first = job(Action::Home {});
-        let lock = device_lock(first.member.id.clone());
-        let executable = fake.to_str();
-        let receipt = execute_job(first, None, executable, Instant::now());
-        assert!(lock.try_lock().is_ok());
-        let retry = execute_job(
-            job(Action::Tap { x: 1, y: 2 }),
-            None,
-            executable,
-            Instant::now(),
-        );
-        let pid = fs::read_to_string(pid_file);
-        fs::remove_dir_all(directory).unwrap();
-        assert!(
-            matches!(receipt.outcome, Outcome::Failed { reason } if reason.starts_with("AXe button timed out"))
-        );
-        assert!(matches!(retry.outcome, Outcome::Completed {}));
-        let child_exists = Command::new("/bin/kill")
-            .args(["-0", pid.unwrap().trim()])
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(!child_exists);
     }
 }

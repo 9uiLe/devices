@@ -80,13 +80,42 @@ public enum Devices {
     public static func execute(
         _ action: DeviceAction, members: [GroupMember], inventory: Inventory
     ) throws -> [OperationReceipt] {
-        let jobs = members.map { member in
-            let device = inventory.devices.first(where: member.matches).flatMap { device in
-                (try? ManagedDevices.require(device)) != nil ? device : nil
+        let adb = adbPath
+        return try DeviceBatch.execute(members) { member in
+            guard let device = inventory.devices.first(where: member.matches),
+                  (try? ManagedDevices.require(device)) != nil else {
+                throw DeviceError("Device is not in the inventory.")
             }
-            return RustCore.Job(member: member, device: device, action: action)
+            guard device.isReady else {
+                throw DeviceError("Device is not ready (\(device.state)).")
+            }
+            switch (device.platform, action) {
+            case (.simulator, .appearance(let dark)):
+                return {
+                    _ = try xcrun(["simctl", "ui", device.identifier, "appearance", dark ? "dark" : "light"])
+                }
+            case (.simulator, _):
+                return { try performSimulatorInput(action, on: device) }
+            case (.android, _):
+                guard let adb else {
+                    throw DeviceError("adb is required for Android emulator input.")
+                }
+                let arguments: [String]
+                switch action {
+                case .home:
+                    arguments = ["input", "keyevent", "KEYCODE_HOME"]
+                case .appearance(let dark):
+                    arguments = ["cmd", "uimode", "night", dark ? "yes" : "no"]
+                case .tap(let x, let y):
+                    arguments = ["input", "tap", String(x), String(y)]
+                case .swipe(let x, let y, let endX, let endY):
+                    arguments = ["input", "swipe", String(x), String(y), String(endX), String(endY)]
+                }
+                return {
+                    _ = try run(adb, ["-s", device.identifier, "shell"] + arguments)
+                }
+            }
         }
-        return try RustCore.decode(.execute(jobs: jobs, adb: adbPath, axe: axePath))
     }
 
     private static func execute(_ action: DeviceAction, on device: Device) throws {
@@ -296,7 +325,7 @@ public enum Devices {
 
     public static func inputAvailable(_ device: Device) -> Bool {
         switch device.platform {
-        case .simulator: axePath != nil && axeIdentifier(device) != nil
+        case .simulator: device.isReady && UUID(uuidString: device.identifier) != nil
         case .android: adbPath != nil
         }
     }
@@ -304,7 +333,7 @@ public enum Devices {
     public static func describe(_ device: Device) throws -> Data {
         switch device.platform {
         case .simulator:
-            return try axe(device, ["describe-ui"])
+            return try SimulatorAutomation.run(device, .describe)
         case .android:
             let path = "/data/local/tmp/devices-\(UUID().uuidString).xml"
             defer { _ = try? androidShell(device, ["rm", "-f", path]) }
@@ -313,42 +342,20 @@ public enum Devices {
         }
     }
 
-    public static func simulatorInputSize(_ device: Device) throws -> CGSize {
-        guard device.platform == .simulator else { throw DeviceError("Expected an iOS simulator.") }
-        struct Node: Decodable {
-            let frame: Bounds
-
-            struct Bounds: Decodable {
-                let width: CGFloat
-                let height: CGFloat
-            }
-        }
-        let nodes = try JSONDecoder().decode([Node].self, from: describe(device))
-        guard let frame = nodes.first?.frame, frame.width > 0, frame.height > 0 else {
-            throw DeviceError("AXe did not report the simulator screen size.")
-        }
-        return CGSize(width: frame.width, height: frame.height)
-    }
-
     public static func tap(_ device: Device, x: Int, y: Int) throws {
         try execute(.tap(x: inputCoordinate(x), y: inputCoordinate(y)), on: device)
     }
 
     public static func tapLabel(_ device: Device, label: String) throws {
-        guard device.platform != .android else {
-            throw DeviceError("Tapping by accessibility label requires AXe on an Apple device.")
-        }
-        try axe(device, ["tap", "--label=\(label)"])
+        _ = try SimulatorAutomation.run(device, .tapLabel(label))
+    }
+
+    public static func tapID(_ device: Device, identifier: String) throws {
+        _ = try SimulatorAutomation.run(device, .tapID(identifier))
     }
 
     public static func home(_ device: Device) throws {
         try execute(.home, on: device)
-    }
-
-    public static func streamCommand(_ device: Device) -> (executable: URL, arguments: [String])? {
-        guard (try? ManagedDevices.require(device)) != nil else { return nil }
-        guard let axePath, let udid = axeIdentifier(device) else { return nil }
-        return (URL(fileURLWithPath: axePath), ["stream-video", "--udid", udid, "--format", "raw", "--fps", "30", "--scale", "0.5"])
     }
 
     public static func swipe(_ device: Device, fromX: Int, fromY: Int, toX: Int, toY: Int) throws {
@@ -361,11 +368,7 @@ public enum Devices {
     public static func type(_ device: Device, text: String) throws {
         switch device.platform {
         case .simulator:
-            try withTemporaryDirectory { directory in
-                let path = directory.appendingPathComponent("text.txt")
-                try Data(text.utf8).write(to: path)
-                try axe(device, ["type", "--file", path.path], inputBytes: text.utf8.count)
-            }
+            _ = try SimulatorAutomation.run(device, .type(text))
         case .android:
             guard text.utf8.allSatisfy({ (32...126).contains($0) }) else {
                 throw DeviceError("Android keyboard input supports printable ASCII characters.")
@@ -411,19 +414,6 @@ private extension Devices {
         try xcrun(["devicectl", "device"] + command + ["--timeout", String(timeout), "--device", device.identifier] + arguments)
     }
 
-    @discardableResult
-    static func axe(_ device: Device, _ arguments: [String], inputBytes: Int? = nil) throws -> Data {
-        guard let axePath else { throw DeviceError("AXe is required for Apple UI controls. Set DEVICES_AXE to its executable path.") }
-        guard let udid = axeIdentifier(device) else { throw DeviceError("The Apple device's hardware UDID is unavailable.") }
-        return try RustCore.call(.axe(executable: axePath, arguments: arguments + ["--udid", udid], inputBytes: inputBytes))
-    }
-
-    static func axeIdentifier(_ device: Device) -> String? {
-        switch device.platform {
-        case .simulator: device.identifier
-        case .android: nil
-        }
-    }
 
 }
 
@@ -465,20 +455,15 @@ private extension Devices {
         return adbPath
     }
 
-    static var axePath: String? {
-        if let pinned = Bundle.main.object(forInfoDictionaryKey: "DevicesAXePath") as? String {
-            return pinned.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: pinned) ? pinned : nil
-        }
-        let candidates = [ProcessInfo.processInfo.environment["DEVICES_AXE"], "/opt/homebrew/bin/axe", "/usr/local/bin/axe"]
-        return executable("axe", candidates: candidates.compactMap { $0 })
-    }
-
     static func executable(_ tool: String, candidates: [String]) -> String? {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         let paths = path.split(separator: ":").map { String($0) + "/" + tool }
         return (candidates + paths).first { $0.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+}
+
+extension Devices {
     static func withTemporaryDirectory<T>(_ work: (URL) throws -> T) throws -> T {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent("devices-\(UUID().uuidString)", isDirectory: true)

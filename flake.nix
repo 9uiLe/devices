@@ -12,25 +12,6 @@
         inherit system;
         config.allowUnfree = true;
       };
-      axe = pkgs.stdenvNoCC.mkDerivation {
-        pname = "axe";
-        version = "2.2.0";
-        src = pkgs.fetchurl {
-          url = "https://github.com/cameroncooke/AXe/releases/download/v2.2.0/AXe-macOS-v2.2.0-universal.tar.gz";
-          sha256 = "456772eeec29cc3a4bcdf7f8fa46dfea39aa5e21350feea027e7e7c2f1c76922";
-        };
-        sourceRoot = ".";
-        dontBuild = true;
-        dontFixup = true;
-        installPhase = ''
-          runHook preInstall
-          mkdir -p "$out/libexec/axe" "$out/bin"
-          cp -R axe AXe_AXe.bundle Frameworks "$out/libexec/axe/"
-          ln -s "$out/libexec/axe/axe" "$out/bin/axe"
-          runHook postInstall
-        '';
-      };
-
       cargoVendor = pkgs.rustPlatform.importCargoLock {
         lockFile = ./Rust/DevicesCore/Cargo.lock;
       };
@@ -84,7 +65,6 @@
 
       baseShell = {
         packages = with pkgs; [
-          axe
           bash
           cargo
           coreutils
@@ -95,7 +75,6 @@
           rustc
           rustfmt
         ];
-        DEVICES_AXE = "${axe}/libexec/axe/axe";
         DEVICES_ADB = "";
         DEVICES_CARGO = "${pkgs.cargo}/bin/cargo";
         DEVICES_CARGO_VENDOR = toString cargoVendor;
@@ -121,7 +100,6 @@
     in
     {
       packages.${system} = {
-        inherit axe;
         e2e-pnpm = e2ePnpm;
         e2e-dependencies = e2eDependencies;
         # Selecting this output requires acceptance of the Android SDK license.

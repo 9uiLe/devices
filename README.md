@@ -6,7 +6,7 @@ iOS シミュレータと Android エミュレータを Mac から表示・操�
 
 ## 起動する
 
-開発には Nix を使います。`./scripts/dev.sh` で Rust コンパイラ、Cargo、Rustfmt、Python、AXe が使えます。バージョンは `flake.lock` で固定します。`build-core.sh` は Nix の Cargo と Rust コンパイラを使い、Nix が取り込んだ依存ライブラリからオフラインでビルドします。
+開発には Nix を使います。`./scripts/dev.sh` で Rust コンパイラ、Cargo、Rustfmt、Python が使えます。バージョンは `flake.lock` で固定します。`build-core.sh` は Nix の Cargo と Rust コンパイラを使い、Nix が取り込んだ依存ライブラリからオフラインでビルドします。
 
 ```sh
 ./scripts/dev.sh
@@ -26,9 +26,9 @@ Xcode 27（ビルド `27A266a`）と iOS 27.0 ランタイム（`24A434`）は A
 
 ドラッグ中は、iOS では SimulatorKit、Android ではエミュレータのローカルコンソールに座標を送ります。Android で画面サイズが上書きされている場合やコンソールが使えない場合は、接続を維持した ADB シェルを使います。どちらの OS でもライブ入力が使えない場合は、ボタンを離してからタップやスワイプを送ります。
 
-iOS のミラーは画面同期を保ったまま、CoreSimulator の映像をフレーム単位で表示します。映像の形式が合わない場合や表示処理が追いつかない場合は、従来の Metal 描画を使います。タップとドラッグは映像上の位置を SimulatorKit に直接送ります。文字入力、UI ツリー取得、SimulatorKit が使えない場合の座標取得と入力には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
+iOS のミラーは画面同期を保ったまま、CoreSimulator の映像をフレーム単位で表示します。映像の形式が合わない場合や表示処理が追いつかない場合は、従来の Metal 描画を使います。タップとドラッグは映像上の位置を SimulatorKit に直接送ります。シミュレータの再起動を検知したら、次の操作の送信前に接続を更新します。ホーム、文字入力、要素の検索には、選択中の Xcode でビルドする XCTest 補助プロセスを使います。初回はビルドと起動を待ちます。CLI を移動するときは同じディレクトリに `Devices_DevicesCore.bundle` もコピーしてください。
 
-AXe が応答しないときは、対象の操作だけを中断し、次の操作を受け付けます。端末側で入力がすでに反映されている場合があるため、自動再送はしません。再操作の前に画面を確認してください。AXe の映像が途切れた場合は、スクリーンショットの定期更新に切り替わります。[操作ごとの待ち時間](docs/architecture.md#axe-の応答待ち)も参照してください。
+`devices diagnose <device>` で、端末を操作せずに入力経路を確認できます。標準出力の JSON の `ready` が `false` なら終了コードは 1 です。GUI では端末右側の「入力の診断」で確認できます。アプリが実際に応答したかは操作後の表示を検証してください。[判定内容と制約](docs/architecture.md#入力の診断)
 
 Android Emulator 37.3.10（ビルド 16970787）のセッション専用端末では、縦向きのプレビューに画面更新を直接通知して、スワイプの反映を早めます。端末の起動時に、認証付きのローカル gRPC サーバーを有効にします。ほかのビルドや回転時は従来の映像経路を使います。[応答時間の計測結果](docs/performance.md#android-の操作応答)
 
@@ -70,18 +70,20 @@ cli="$(/usr/bin/xcrun swift build -c release --show-bin-path)/devices"
 "$cli" list --json
 ```
 
-一覧が返す `id` を `target` に設定してください。座標は iOS ではポイント、Android ではピクセルです。`describe` は iOS では AXe の JSON、Android では UI Automator の XML を返します。文字入力は iOS ではキーボード配列に依存し、Android では印字可能な ASCII に対応します。
+一覧が返す `id` を `target` に設定してください。座標は iOS ではポイント、Android ではピクセルです。`describe` は iOS では XCTest の JSON、Android では UI Automator の XML を返します。文字入力は iOS ではキーボード配列に依存し、Android では印字可能な ASCII に対応します。
 
 ```sh
 "$cli" screenshot "$target" screen.png
+"$cli" diagnose "$target"
 "$cli" describe "$target"
-"$cli" tap "$target" --label '一般'
+"$cli" tap "$ios_id" --label '一般'
+"$cli" tap "$ios_id" --id 'advance'
 "$cli" apps "$target"
 "$cli" record "$target" 5 screen.mp4
 "$cli" --help
 ```
 
-ラベル指定のタップは iOS シミュレータで使えます。CLI の録画時間は 1〜30 秒です。
+iOS の `--id` は accessibilityIdentifier、`--label` は表示ラベルを完全一致で検索します。操作できる候補が一意に決まらない場合は失敗します。CLI の録画時間は 1〜30 秒です。
 
 Android エミュレータに APK を入れるには `"$cli" install android:emulator-5558 ./app.apk` を実行します。同じパッケージの更新では、端末側のアプリデータを引き継ぎます。
 
@@ -100,15 +102,24 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 ```sh
 "$cli" session start feature-a "$ios_id" avd:Pixel_API_32@5558
 "$cli" session wait "$session_id"
-"$cli" session exec "$session_id" -- sh -c \
+"$cli" session e2e "$session_id" -- sh -c \
   './scripts/test-e2e.sh --android-app "$DEVICES_ANDROID_ID" ./app.apk com.example.app ./scenario.json'
 ```
 
-`session start` が返す JSON の `id` を `session_id` に設定します。`session wait` が全台の起動を確認します。`session exec` の実行中はキャンバスの右上に **エージェント使用中** と表示され、終了後も同じセッションでライブ画面を開けます。手動で操作を続ける場合は `session renew` で確保期限を 5 分延長し、作業後は `session release` を実行します。解放後や期限切れの後も、起動している端末のライブ画面を同じセッションで開けます。
+`session start` が返す JSON の `id` を `session_id` に設定します。`session wait` が全台の起動を確認します。`session e2e` の実行中はキャンバスの右上に **E2E 実行中** と表示され、終了後も同じセッションでライブ画面を開けます。手動で操作を続ける場合は `session renew` で確保期限を 5 分延長し、作業後は `session release` を実行します。解放後や期限切れの後も、起動している端末のライブ画面を同じセッションで開けます。
 
 端末の割り当ては `session release` や期限切れの後も続きます。作業が完了して端末を次のセッションで再利用するときは `devices session close "$session_id"` を実行します。セッションは一覧から消えます。既存端末は起動したままです。セッション専用の Android は停止して作業コピーを破棄します。軽量起動した専用の iOS 端末は停止してデータを残します。
 
-`session exec` 内の `devices list` と端末操作は、そのセッションの端末に限定されます。子プロセスには `DEVICES_SESSION_ID` と、割り当てに応じて `DEVICES_IOS_ID`、`DEVICES_ANDROID_ID`、`ANDROID_SERIAL` が渡ります。
+E2E の実行には次のコマンドを使います。対象セッションで進行中の手動操作が終わるのを待ち、テスト中はプレビューのタッチを遮断し、端末右側の操作ボタンを隠します。実行中も画面を確認できます。ほかのセッションは操作できます。終了・失敗・中断時に解除します。通常の `session exec` ではこの制御は入りません。
+
+```sh
+"$cli" session wait "$session_id"
+"$cli" session e2e "$session_id" -- ./node_modules/.bin/e2e run
+```
+
+テストコマンドはプロジェクトで用意します。対象の選択には下記の環境変数を使います。両 OS でステップをそろえる場合は、双方の要素が見つかるまでフロー内で待ち、操作後の結果を OS ごとに検証します。外部の Simulator ウィンドウや直接の ADB 操作は制御対象外です。
+
+`session exec` と `session e2e` 内の `devices list` と端末操作は、そのセッションの端末に限定されます。子プロセスには `DEVICES_SESSION_ID` と、割り当てに応じて `DEVICES_IOS_ID`、`DEVICES_ANDROID_ID`、`ANDROID_SERIAL` が渡ります。
 
 ### iOS のセッションで一部のサービスを停止する（実験的機能）
 

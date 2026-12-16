@@ -19,6 +19,7 @@ typedef void (^SimulatorDisplayFrame)(IOSurfaceRef surface);
 @end
 
 @interface SimulatorTouch : NSObject
+@property (nonatomic, readonly) CGSize pointSize;
 + (nullable instancetype)openWithDeveloperDirectory:(NSString *)directory
                                   deviceIdentifier:(NSUUID *)identifier
                                              error:(NSError **)error

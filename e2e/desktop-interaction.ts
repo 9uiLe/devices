@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { execFileSync, spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, type Locator } from 'e2e';
@@ -49,6 +50,19 @@ export function interactionTools() {
     cli,
     ios,
     expectGuestText,
+    async whileTesting(sessionId: string, check: () => Promise<void>) {
+      const child = spawn(executable, ['session', 'e2e', sessionId, '--', '/bin/cat'], {
+        stdio: ['pipe', 'ignore', 'inherit'],
+      });
+      const closed = once(child, 'close');
+      try {
+        await check();
+      } finally {
+        child.stdin.end();
+        const [code] = await closed;
+        expect(code).toBe(0);
+      }
+    },
     async install(device: string) {
       if (ios(device)) {
         await simctl('install', serial(device), join(fixtures, 'Interaction.app'));

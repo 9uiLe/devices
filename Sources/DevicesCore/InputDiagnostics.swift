@@ -1,0 +1,83 @@
+import Foundation
+
+/// Non-mutating readiness checks. Only a test assertion can confirm the app handled a gesture.
+public struct InputDiagnostics: Encodable, Sendable {
+    public let deviceID: String
+    public let route: String
+    public let ready: Bool
+    public let checks: [String: Bool]
+    public let error: String?
+    public let developerDirectory: String?
+    public let runtime: String?
+    public let deliveryVerified = false
+
+    public var summary: String {
+        let failures = checks.filter { !$0.value }.keys.sorted().joined(separator: ", ")
+        let status = ready ? "入力経路を確認しました。アプリへの到達は未確認です。"
+            : error ?? "入力の準備ができていません。\(failures)"
+        return [route, status, runtime, developerDirectory].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    static func simulatorServices(_ output: String) -> [String: Bool] {
+        let running = Set(output.split(separator: "\n").compactMap { line -> String? in
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 3, let pid = Int(fields[0]), pid > 0 else { return nil }
+            return String(fields[2])
+        })
+        return ["SpringBoard": running.contains("com.apple.SpringBoard"),
+                "backboardd": running.contains("com.apple.backboardd")]
+    }
+
+    static func androidServices(_ output: String) -> [String: Bool] {
+        let lines = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let focused = lines.firstIndex(of: "FocusedWindows:").map { index in
+            lines.dropFirst(index + 1).prefix { $0.hasPrefix("displayId=") }.contains {
+                $0.hasPrefix("displayId=0, name='") && !$0.contains("name=''")
+            }
+        } ?? false
+        return ["bootCompleted": lines.first == "1", "dispatchEnabled": lines.contains("DispatchEnabled: true"),
+                "dispatchUnfrozen": lines.contains("DispatchFrozen: false"), "focusedWindow": focused]
+    }
+}
+
+extension Devices {
+    public static func diagnose(_ device: Device) -> InputDiagnostics {
+        var checks = ["booted": device.isReady]
+        let route = device.platform == .simulator ? "SimulatorKit HID" : "ADB InputDispatcher"
+        var runtime: String?
+        func result(_ error: String? = nil) -> InputDiagnostics {
+            InputDiagnostics(deviceID: device.id, route: route,
+                             ready: error == nil && checks.values.allSatisfy { $0 }, checks: checks, error: error,
+                             developerDirectory: device.platform == .simulator ? SimulatorFrames.developerDirectory : nil,
+                             runtime: runtime)
+        }
+        guard device.isReady else { return result("Device is not ready (\(device.state)).") }
+        do {
+            try ManagedDevices.require(device)
+            switch device.platform {
+            case .simulator:
+                struct Metadata: Decodable { let runtime: String }
+                if let id = UUID(uuidString: device.identifier),
+                   let metadata = try? Data(contentsOf: SimulatorFrames.metadata(id)) {
+                    runtime = try? PropertyListDecoder().decode(Metadata.self, from: metadata).runtime
+                }
+                let data = try RustCore.call(.probe(executable: "/usr/bin/xcrun", arguments: [
+                    "simctl", "spawn", device.identifier, "launchctl", "list",
+                ]))
+                checks.merge(InputDiagnostics.simulatorServices(String(decoding: data, as: UTF8.self))) { _, new in new }
+                checks["hidConnected"] = false
+                _ = try LiveTouch(device: device)
+                checks["hidConnected"] = true
+            case .android:
+                guard let adb = androidExecutable else { throw DeviceError("adb was not found.") }
+                let data = try RustCore.call(.probe(executable: adb.path, arguments: [
+                    "-s", device.identifier, "shell", "getprop sys.boot_completed; dumpsys input",
+                ]))
+                checks.merge(InputDiagnostics.androidServices(String(decoding: data, as: UTF8.self))) { _, new in new }
+            }
+            return result()
+        } catch {
+            return result(error.localizedDescription)
+        }
+    }
+}

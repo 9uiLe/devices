@@ -33,8 +33,10 @@ final class PreviewInput {
         let start: Point
         let moves: AsyncStream<Point>
 
-        func fallbackPoint(_ point: Point, display: CGSize) -> Point {
-            Point(CGPoint(x: point.x, y: point.y), in: target, target: oriented(display, like: target))
+        let began = ProcessInfo.processInfo.systemUptime
+
+        func normalized(_ point: Point) -> CGPoint {
+            CGPoint(x: CGFloat(point.x) / target.width, y: CGFloat(point.y) / target.height)
         }
     }
 
@@ -68,40 +70,56 @@ final class PreviewInput {
 
     nonisolated static func forward(
         _ strokes: AsyncStream<Stroke>, to device: Device, androidRotation: Int?,
-        report: @MainActor @Sendable (String) -> Void
+        sessionID: UUID? = nil, report: @MainActor @Sendable (String) -> Void
     ) async {
-        var session = try? LiveTouch(device: device, androidRotation: androidRotation)
+        var cached = try? LiveTouch(device: device, androidRotation: androidRotation)
         for await stroke in strokes {
             guard !Task.isCancelled else { return }
-            if session == nil { session = try? LiveTouch(device: device, androidRotation: androidRotation) }
             var last = stroke.start
+            var contact: LiveTouch?
             do {
-                if let session {
-                    try session.send(.down, x: last.x, y: last.y, in: stroke.target)
-                    for await point in stroke.moves where point != last {
-                        if Task.isCancelled { break }
-                        last = point
-                        try session.send(.move, x: point.x, y: point.y, in: stroke.target)
-                    }
-                    try session.send(.up, x: last.x, y: last.y, in: stroke.target)
-                } else {
+                let lease = try sessionID.flatMap { try DeviceSessions.acquireManualInput($0) }
+                guard sessionID == nil || lease != nil else { continue }
+                defer { withExtendedLifetime(lease) {} }
+                let session: LiveTouch
+                do {
+                    if cached?.canReuse == false { cached = nil }
+                    session = try cached ?? LiveTouch(device: device, androidRotation: androidRotation)
+                    cached = session
+                } catch {
+                    let connectionError = error
                     for await point in stroke.moves { last = point }
-                    guard !Task.isCancelled else { return }
-                    var start = stroke.start
-                    if device.platform == .simulator {
-                        let points = try Devices.simulatorInputSize(device)
-                        start = stroke.fallbackPoint(start, display: points)
-                        last = stroke.fallbackPoint(last, display: points)
+                    guard !Task.isCancelled, sessionID.map(DeviceSessions.isE2ERunning) != true else { continue }
+                    do {
+                        if device.platform == .simulator {
+                            let a = stroke.normalized(stroke.start)
+                            let b = stroke.normalized(last)
+                            _ = try SimulatorAutomation.run(device, .preview(
+                                startX: a.x, startY: a.y, endX: b.x, endY: b.y,
+                                duration: ProcessInfo.processInfo.systemUptime - stroke.began
+                            ))
+                        } else if last == stroke.start {
+                            try Devices.tap(device, x: last.x, y: last.y)
+                        } else {
+                            try Devices.swipe(device, fromX: stroke.start.x, fromY: stroke.start.y, toX: last.x, toY: last.y)
+                        }
+                    } catch {
+                        await report("\(connectionError.localizedDescription)\n\(error.localizedDescription)")
                     }
-                    if last == start {
-                        try Devices.tap(device, x: last.x, y: last.y)
-                    } else {
-                        try Devices.swipe(device, fromX: start.x, fromY: start.y, toX: last.x, toY: last.y)
-                    }
+                    continue
                 }
+                try session.send(.down, x: last.x, y: last.y, in: stroke.target)
+                contact = session
+                defer { if let contact { try? contact.send(.up, x: last.x, y: last.y, in: stroke.target) } }
+                for await point in stroke.moves where point != last {
+                    if Task.isCancelled || sessionID.map(DeviceSessions.isE2ERunning) == true { break }
+                    last = point
+                    try session.send(.move, x: point.x, y: point.y, in: stroke.target)
+                }
+                contact = nil
+                try session.send(.up, x: last.x, y: last.y, in: stroke.target)
             } catch {
-                try? session?.send(.up, x: last.x, y: last.y, in: stroke.target)
-                session = nil
+                cached = nil
                 if !Task.isCancelled { await report(error.localizedDescription) }
             }
         }

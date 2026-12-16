@@ -18,6 +18,7 @@ let package = Package(
         .target(name: "RustDevicesBridge"),
         .target(name: "AndroidVideo", linkerSettings: [.linkedLibrary("curl")]),
         .target(name: "DevicesCore", dependencies: ["SimulatorDisplay", "RustDevicesBridge"],
+                resources: [.copy("SimulatorRunner")],
                 linkerSettings: [.unsafeFlags(["-L", rustLibrary]), .linkedLibrary("devices_core")]),
         .executableTarget(name: "DevicesCLI", dependencies: ["DevicesCore"]),
         .executableTarget(name: "DevicesApp", dependencies: ["DevicesCore", "AndroidVideo"]),

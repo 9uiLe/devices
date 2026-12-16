@@ -19,8 +19,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Test the Rust core
-        run: cargo test --locked --manifest-path Rust/DevicesCore/Cargo.toml
+      - name: Test the Rust core and compile the iOS automation runner
+        run: |
+          cargo test --locked --manifest-path Rust/DevicesCore/Cargo.toml &
+          rust_tests=$!
+          xcrun xcodebuild -quiet build-for-testing \
+            -project Sources/DevicesCore/SimulatorRunner/Runner.xcodeproj \
+            -scheme DevicesSimulatorRunner -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/DevicesSimulatorRunner"
+          wait "$rust_tests"
 
   macos:
     strategy:

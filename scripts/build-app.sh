@@ -9,6 +9,7 @@ binary_dir=$(/usr/bin/xcrun swift build -c release --show-bin-path)
 bundle=${1:-.build/Devices.app}
 mkdir -p "$bundle/Contents/MacOS"
 cp "$binary_dir/DevicesApp" "$bundle/Contents/MacOS/DevicesApp"
+ditto "$binary_dir/Devices_DevicesCore.bundle" "$bundle/Contents/Resources/Devices_DevicesCore.bundle"
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
