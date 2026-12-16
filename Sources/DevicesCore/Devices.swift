@@ -364,7 +364,7 @@ public enum Devices {
             try withTemporaryDirectory { directory in
                 let path = directory.appendingPathComponent("text.txt")
                 try Data(text.utf8).write(to: path)
-                try axe(device, ["type", "--file", path.path])
+                try axe(device, ["type", "--file", path.path], inputBytes: text.utf8.count)
             }
         case .android:
             guard text.utf8.allSatisfy({ (32...126).contains($0) }) else {
@@ -412,10 +412,10 @@ private extension Devices {
     }
 
     @discardableResult
-    static func axe(_ device: Device, _ arguments: [String]) throws -> Data {
+    static func axe(_ device: Device, _ arguments: [String], inputBytes: Int? = nil) throws -> Data {
         guard let axePath else { throw DeviceError("AXe is required for Apple UI controls. Set DEVICES_AXE to its executable path.") }
         guard let udid = axeIdentifier(device) else { throw DeviceError("The Apple device's hardware UDID is unavailable.") }
-        return try run(axePath, arguments + ["--udid", udid])
+        return try RustCore.call(.axe(executable: axePath, arguments: arguments + ["--udid", udid], inputBytes: inputBytes))
     }
 
     static func axeIdentifier(_ device: Device) -> String? {

@@ -60,7 +60,7 @@ class DeviceCLIContract(unittest.TestCase):
 echo "$1 $$" >> "$0.calls"
 if [ "$1" != swipe ]; then
     trap '' TERM
-    exec /bin/sleep 6
+    exec /bin/sleep 10
 fi
 """)
         axe.chmod(0o700)
@@ -68,7 +68,7 @@ fi
         commands = [("home", target), ("tap", target, "--label", "private label")]
         children = [subprocess.Popen([CLI, *args], env=self.env, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True) for args in commands]
-        results = [child.communicate(timeout=12) for child in children]
+        results = [child.communicate(timeout=15) for child in children]
         for child, (_, error) in zip(children, results):
             self.assertNotEqual(child.returncode, 0, error)
             self.assertIn("timed out", error)

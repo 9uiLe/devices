@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
 use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::{
     collections::{HashMap, HashSet},
@@ -11,12 +11,20 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 
+mod axe;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Request {
     Run {
         executable: String,
         arguments: Vec<String>,
+    },
+    Axe {
+        executable: String,
+        arguments: Vec<String>,
+        #[serde(rename = "inputBytes")]
+        input_bytes: Option<usize>,
     },
     Spawn {
         executable: String,
@@ -119,8 +127,13 @@ struct Receipt {
 }
 
 struct PreparedOperation {
-    program: String,
+    program: Program,
     arguments: Vec<String>,
+}
+
+enum Program {
+    Axe(String),
+    Other(String),
 }
 
 impl PreparedOperation {
@@ -139,7 +152,7 @@ impl PreparedOperation {
         }
         let (program, arguments) = match (&job.action, device.platform) {
             (Action::Appearance { dark }, Platform::Simulator) => (
-                "/usr/bin/xcrun",
+                Program::Other("/usr/bin/xcrun".into()),
                 args(&[
                     "simctl",
                     "ui",
@@ -169,7 +182,7 @@ impl PreparedOperation {
                 };
                 arguments.extend(args(&["--udid", &device.identifier]));
                 (
-                    axe.ok_or("AXe is required for simulator input.")?,
+                    Program::Axe(axe.ok_or("AXe is required for simulator input.")?.into()),
                     arguments,
                 )
             }
@@ -192,19 +205,20 @@ impl PreparedOperation {
                 };
                 arguments.extend(shell);
                 (
-                    adb.ok_or("adb is required for Android emulator input.")?,
+                    Program::Other(adb.ok_or("adb is required for Android emulator input.")?.into()),
                     arguments,
                 )
             }
         };
-        Ok(Self {
-            program: program.into(),
-            arguments,
-        })
+        Ok(Self { program, arguments })
     }
 
     fn execute(self) -> Outcome {
-        match run(&self.program, &self.arguments) {
+        let result = match &self.program {
+            Program::Axe(executable) => axe::run(executable, &self.arguments, None),
+            Program::Other(executable) => run(executable, &self.arguments),
+        };
+        match result {
             Ok(_) => Outcome::Completed {},
             Err(reason) => Outcome::Failed { reason },
         }
@@ -307,6 +321,10 @@ fn run(executable: &str, arguments: &[String]) -> Result<Vec<u8>> {
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("{executable}: {error}"))?;
+    command_output(executable, output)
+}
+
+fn command_output(executable: &str, output: Output) -> Result<Vec<u8>> {
     if output.status.success() {
         return Ok(output.stdout);
     }
@@ -614,6 +632,11 @@ fn dispatch(request: &[u8]) -> Result<Vec<u8>> {
             executable,
             arguments,
         } => run(&executable, &arguments),
+        Request::Axe {
+            executable,
+            arguments,
+            input_bytes,
+        } => axe::run(&executable, &arguments, input_bytes),
         Request::Spawn {
             executable,
             arguments,
