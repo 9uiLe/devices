@@ -313,8 +313,8 @@ public enum Devices {
         }
     }
 
-    public static func simulatorInputSize(_ device: Device) throws -> CGSize? {
-        guard device.platform == .simulator, inputAvailable(device) else { return nil }
+    public static func simulatorInputSize(_ device: Device) throws -> CGSize {
+        guard device.platform == .simulator else { throw DeviceError("Expected an iOS simulator.") }
         struct Node: Decodable {
             let frame: Bounds
 
@@ -324,7 +324,9 @@ public enum Devices {
             }
         }
         let nodes = try JSONDecoder().decode([Node].self, from: describe(device))
-        guard let frame = nodes.first?.frame, frame.width > 0, frame.height > 0 else { return nil }
+        guard let frame = nodes.first?.frame, frame.width > 0, frame.height > 0 else {
+            throw DeviceError("AXe did not report the simulator screen size.")
+        }
         return CGSize(width: frame.width, height: frame.height)
     }
 

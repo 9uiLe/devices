@@ -26,7 +26,7 @@ Xcode 27（ビルド `27A266a`）と iOS 27.0 ランタイム（`24A434`）は A
 
 ドラッグ中は、iOS では SimulatorKit、Android では接続を維持した ADB シェルから座標を送ります。接続できない場合は、ボタンを離してからタップやスワイプを送ります。
 
-iOS のミラーは CoreSimulator の描画バッファを Metal に渡します。操作座標の取得、文字入力、UI ツリー取得、従来方式での入力には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
+iOS のミラーは CoreSimulator の描画バッファを Metal に渡します。タップとドラッグは映像上の位置を SimulatorKit に直接送ります。文字入力、UI ツリー取得、SimulatorKit が使えない場合の座標取得と入力には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
 
 Devices から起動した Android は、エミュレータの共有メモリから単体・ペアともに原寸の映像を受け取ります。共有メモリに対応していない場合や端末の表示サイズが一致しない場合は、ADB 経由で長辺を単体表示で最大 1280 px、ペア表示で最大 960 px に縮小します。PNG 保存には端末の解像度を使います。ライブ経路が失敗した場合はスクリーンショットを定期取得します。性能と再現手順は [単体表示の計測](docs/performance.md) と [4 台の計測](docs/multi-device-performance.md) を参照してください。
 

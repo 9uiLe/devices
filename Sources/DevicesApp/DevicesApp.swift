@@ -299,7 +299,6 @@ private struct DeviceWorkspace: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var preview = Preview.waiting
-    @State private var inputSize: CGSize?
     @State private var androidDisplay: AndroidPreview?
     @State private var text = ""
     @State private var showsTextEntry = false
@@ -324,8 +323,8 @@ private struct DeviceWorkspace: View {
             .task(id: PreviewTarget(ready: device.isReady, androidDisplay: androidDisplay)) {
                 await updatePreview()
             }
-            .task(id: inputSize) {
-                guard inputSize != nil, device.isReady, Devices.inputAvailable(device) else { return }
+            .task(id: PreviewTarget(ready: device.isReady, androidDisplay: androidDisplay)) {
+                guard device.isReady, device.platform == .simulator || androidDisplay != nil else { return }
                 let input = PreviewInput()
                 previewInput = input
                 defer {
@@ -591,28 +590,8 @@ private struct DeviceWorkspace: View {
 
     private func updatePreview() async {
         preview = .waiting
-        inputSize = nil
         guard device.isReady else { return }
         let target = device
-        let updateInputSize = Task {
-            if target.platform == .android {
-                inputSize = androidDisplay?.display.size
-                return
-            }
-            guard Devices.inputAvailable(target) else { return }
-            while !Task.isCancelled {
-                let size = await Task.detached(priority: .userInitiated) {
-                    try? Devices.simulatorInputSize(target)
-                }.value
-                if Task.isCancelled { return }
-                if let size {
-                    inputSize = size
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-        }
-        defer { updateInputSize.cancel() }
 
         if device.platform == .simulator && MTLCreateSystemDefaultDevice() != nil {
             do {
@@ -681,18 +660,10 @@ private struct DeviceWorkspace: View {
         }
     }
 
-    private func touchTargetSize(for pixelSize: CGSize) -> CGSize? {
-        guard let inputSize, inputSize.width > 0, inputSize.height > 0 else { return nil }
-        let imageIsLandscape = pixelSize.width > pixelSize.height
-        let pointsAreLandscape = inputSize.width > inputSize.height
-        if imageIsLandscape != pointsAreLandscape {
-            return CGSize(width: inputSize.height, height: inputSize.width)
-        }
-        return inputSize
-    }
-
     private func updateTouch(_ gesture: DragGesture.Value, in size: CGSize, pixelSize: CGSize) {
-        guard let target = touchTargetSize(for: pixelSize) else { return }
+        guard let target = PreviewInput.targetSize(
+            for: device.platform, frame: pixelSize, display: androidDisplay?.display.size
+        ) else { return }
         previewInput?.update(start: gesture.startLocation, location: gesture.location, in: size, target: target)
     }
 
