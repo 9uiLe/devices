@@ -16,6 +16,11 @@ public enum SimulatorFrames {
         )
     }
 
+    static func metadata(_ identifier: UUID) -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Developer/CoreSimulator/Devices/\(identifier.uuidString)/device.plist")
+    }
+
     static let developerDirectory: String = {
         if let configured = ProcessInfo.processInfo.environment["DEVELOPER_DIR"], !configured.isEmpty {
             return configured.hasSuffix(".app") ? configured + "/Contents/Developer" : configured

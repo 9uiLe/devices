@@ -54,19 +54,12 @@ public struct OperationReceipt: Codable, Sendable {
 }
 
 enum RustCore {
-    struct Job: Encodable {
-        let member: GroupMember
-        let device: Device?
-        let action: DeviceAction
-    }
-
     enum Request: Encodable {
+        case probe(executable: String, arguments: [String])
         case run(executable: String, arguments: [String])
-        case axe(executable: String, arguments: [String], inputBytes: Int?)
         case spawn(executable: String, arguments: [String], log: String, avdHome: String?)
         case inventory(adb: String?, simulators: Set<String>, emulators: [String: ManagedDevices.AndroidInstance], reuseAndroidReadiness: Bool)
         case createGroup(name: String, members: [GroupMember])
-        case execute(jobs: [Job], adb: String?, axe: String?)
     }
 
     static func decode<T: Decodable>(_ request: Request) throws -> T {

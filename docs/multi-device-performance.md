@@ -44,7 +44,7 @@ python3 scripts/e2e-group.py --cli .build/release/devices \
 現行版で描画を測る場合は、iOS シミュレータに `./scripts/run-simulator-benchmark.sh "$udid" --launch-only` で計測用アプリを表示し、Android エミュレータのストップウォッチを開始する。Mac アプリを閉じてから、ログを指定して起動する。単体表示と iOS・Android のペア表示をそれぞれ 30 秒以上開く。
 
 ```sh
-/usr/bin/open --env DEVICES_FRAME_PROBE=1 --env "DEVICES_AXE=$DEVICES_AXE" \
+/usr/bin/open --env DEVICES_FRAME_PROBE=1 \
   --env "DEVICES_ADB=$DEVICES_ADB" --env "DEVELOPER_DIR=$DEVELOPER_DIR" \
   --stderr "$PWD/.build/preview-frames.jsonl" .build/Devices.app
 python3 scripts/report-preview-frames.py .build/preview-frames.jsonl

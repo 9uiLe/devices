@@ -167,6 +167,7 @@ fi
 /usr/bin/xcrun swift build -c release --product devices
 binary_dir=$(/usr/bin/xcrun swift build -c release --show-bin-path)
 cp "$binary_dir/devices" "$run_dir/devices"
+ditto "$binary_dir/Devices_DevicesCore.bundle" "$run_dir/Devices_DevicesCore.bundle"
 
 case "$operation" in
     run|desktop-app|android-app) "$python" scripts/test-cli-contract.py "$run_dir/devices" ;;
@@ -208,7 +209,6 @@ prepare_suite() (
         adb_path=$DEVICES_ADB
         if [ "$desktop_coverage" = diagnostics ]; then adb_path="$directory/missing-adb"; fi
         /usr/bin/plutil -insert DevicesADBPath -string "$adb_path" "$plist"
-        /usr/bin/plutil -insert DevicesAXePath -string "$DEVICES_AXE" "$plist"
         /usr/bin/plutil -insert DevicesSessionHome -string "$directory/sessions" "$plist"
         /usr/bin/plutil -insert DevicesFixtureIDs -array "$plist"
         for id in "$@"; do
@@ -244,7 +244,7 @@ e2e() {
         DEVICES_E2E_SCENARIO="$app_scenario" DEVICES_E2E_PYTHON="$python" \
         DEVICES_E2E_SCREENSHOT="${DEVICES_E2E_SCREENSHOT:-0}" \
         DEVICES_E2E_RECORDING_RECONNECT="${DEVICES_E2E_RECORDING_RECONNECT:-0}" \
-        DEVICES_ADB="$DEVICES_ADB" DEVICES_AXE="$DEVICES_AXE" \
+        DEVICES_ADB="$DEVICES_ADB" \
         DEVELOPER_DIR="$developer_dir" \
         ./node_modules/.bin/e2e "$@"
 }

@@ -109,6 +109,17 @@ if (suite === 'diagnostics') {
           await tools.install(id);
           installed.push(id);
           await tools.launch(id);
+          await tools.whileTesting(sessionId, async () => {
+            await expect(screen.getByTestId('session-usage')).toHaveText('E2E 実行中');
+            for (const member of devices.members) {
+              await expect(screen.getByTestId(`home-${member}`)).toHaveCount(0);
+              await expect(screen.getByTestId(`keyboard-${member}`)).toHaveCount(0);
+              await expect(record(member)).toHaveCount(0);
+            }
+            await tapAt(preview(id), 0.28);
+            await tools.expectGuestText(id, 'Fixture ready');
+          });
+          await expect(screen.getByTestId(`home-${id}`)).toBeVisible();
           await tapAt(preview(id), 0.28);
           await tools.expectGuestText(id, 'Tap received');
 

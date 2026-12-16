@@ -15,13 +15,16 @@ Usage: devices <command>
                 [--full-hd] [--cold] [--name] <name> <device> [<device>]
   session list
   session <wait|renew|release|close> <session-id>
+  session e2e <session-id> -- <command> [args...]
   session exec <session-id> -- <command> [args...]
   screenshot <device> <output.png>
   record <device> <seconds> <output.mp4>
   measure-mirror <device> <seconds>
+  diagnose <device>
   describe <device>
   tap <device> <x> <y>
-  tap <device> --label <label>
+  tap <simulator> --label <label>
+  tap <simulator> --id <identifier>
   swipe <device> <x1> <y1> <x2> <y2>
   home <device>
   type <device> <text>
@@ -142,7 +145,7 @@ func run(_ arguments: [String]) async throws {
         return
     }
     let arities: [String: Int] = [
-        "boot": 1, "screenshot": 2, "record": 3, "measure-mirror": 2, "describe": 1, "tap": 3, "swipe": 5,
+        "boot": 1, "screenshot": 2, "record": 3, "measure-mirror": 2, "diagnose": 1, "describe": 1, "tap": 3, "swipe": 5,
         "home": 1, "type": 2, "apps": 1, "install": 2, "launch": 2, "open-url": 2, "appearance": 2,
         "shutdown": 1,
     ]
@@ -188,10 +191,16 @@ func run(_ arguments: [String]) async throws {
             throw CLIError(message: "The sample length must be an integer number of seconds.")
         }
         try printJSON(FrameMeasurement.capture(device, seconds: seconds))
+    case "diagnose":
+        let result = Devices.diagnose(device)
+        try printJSON(result)
+        if !result.ready { throw CLIError(message: result.summary) }
     case "describe":
         FileHandle.standardOutput.write(try Devices.describe(device))
     case "tap":
-        if values[1] == "--label" {
+        if values[1] == "--id" {
+            try Devices.tapID(device, identifier: values[2])
+        } else if values[1] == "--label" {
             try Devices.tapLabel(device, label: values[2])
         } else {
             try Devices.tap(device, x: coordinate(values[1]), y: coordinate(values[2]))

@@ -12,6 +12,7 @@ public struct DeviceSession: Codable, Identifiable, Equatable, Sendable {
     public fileprivate(set) var closedAt: Date?
     public fileprivate(set) var startup: Startup
     public fileprivate(set) var hasAgentCommand: Bool?
+    public fileprivate(set) var hasE2ECommand: Bool?
     public fileprivate(set) var slim: Slim?
     fileprivate let ownsAndroidAVD: Bool?
     fileprivate let usesManagedDevices: Bool?
@@ -114,6 +115,7 @@ public enum DeviceSessions {
             guard record.closedAt == nil, claimed.isDisjoint(with: ids) else { return nil }
             var session = record
             session.hasAgentCommand = agentIsRunning(session.id)
+            session.hasE2ECommand = isE2ERunning(session.id) ? true : nil
             return session
         }
     }
@@ -220,7 +222,8 @@ public enum DeviceSessions {
 
     public static func waitUntilReady(_ id: UUID) throws -> DeviceSession {
         let deadline = ContinuousClock.now + .seconds(180)
-        var verifiedSimulators: Set<Device.ID> = []
+        var bootChecked: Set<Device.ID> = []
+        var issue = ""
         while ContinuousClock.now < deadline {
             let session = try load(id)
             if case .failed(let errors) = session.startup { throw DeviceError(errors.joined(separator: "\n")) }
@@ -230,19 +233,18 @@ public enum DeviceSessions {
                     inventory.devices.first { member.matches($0) && $0.isReady }
                 }
                 if ready.count == session.members.count {
-                    let simulators = ready.filter { $0.platform == .simulator }
-                    for device in simulators where !verifiedSimulators.contains(device.id) {
+                    for device in ready where device.platform == .simulator && !bootChecked.contains(device.id) {
                         if session.slim?.simulatorID != device.id { try Devices.boot(device) }
-                        if !Devices.inputAvailable(device) || (try? Devices.simulatorInputSize(device)) != nil {
-                            verifiedSimulators.insert(device.id)
-                        }
+                        bootChecked.insert(device.id)
                     }
-                    if verifiedSimulators.count == simulators.count { return session }
+                    let failures = ready.map(Devices.diagnose).filter { !$0.ready }
+                    if failures.isEmpty { return session }
+                    issue = failures.map(\.summary).joined(separator: " ")
                 }
             }
             Thread.sleep(forTimeInterval: 0.25)
         }
-        throw DeviceError("The devices in session \(id) did not finish starting.")
+        throw DeviceError("The devices in session \(id) did not finish starting. \(issue)")
     }
 
     public static func renew(_ id: UUID) throws -> DeviceSession {
@@ -335,6 +337,53 @@ public enum DeviceSessions {
         }
     }
 
+    public static func withE2E<T>(
+        _ id: UUID, isCancelled: () -> Bool = { false }, _ operation: (DeviceSession) throws -> T
+    ) throws -> T {
+        try withAgent(id) { session in
+            try locked("e2e-\(id.uuidString)") {
+                notify_post(changeNotification)
+                // Let admitted manual gestures finish their touch-up before the test starts.
+                let manual = directory.appending(path: "manual-\(id.uuidString).lock")
+                while !isCancelled() {
+                    do {
+                        try withDeviceFileLock(at: manual, wait: false) {}
+                    } catch DeviceFileLockError.busy {
+                        Thread.sleep(forTimeInterval: 0.05)
+                        continue
+                    }
+                    return try operation(session)
+                }
+                throw CancellationError()
+            }
+        }
+    }
+
+    public final class ManualInputLease: Sendable {
+        private let descriptor: Int32
+
+        fileprivate init(descriptor: Int32) { self.descriptor = descriptor }
+
+        deinit { close(descriptor) }
+    }
+
+    public static func acquireManualInput(_ id: UUID) throws -> ManualInputLease? {
+        guard !isE2ERunning(id) else { return nil }
+        let path = directory.appending(path: "manual-\(id.uuidString).lock").path
+        let descriptor = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let lease = ManualInputLease(descriptor: descriptor)
+        while flock(descriptor, LOCK_SH | LOCK_NB) != 0 {
+            if errno == EWOULDBLOCK { return nil }
+            if errno != EINTR { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        }
+        return isE2ERunning(id) ? nil : lease
+    }
+
+    public static func isE2ERunning(_ id: UUID) -> Bool {
+        lockIsHeld("e2e-\(id.uuidString)")
+    }
+
     public static func withAgent<T>(_ id: UUID, _ operation: (DeviceSession) throws -> T) throws -> T {
         defer { notify_post(changeNotification) }
         return try locked("agent-\(id.uuidString)", wait: false) {
@@ -363,6 +412,7 @@ public enum DeviceSessions {
             throw DeviceError("Unknown, closed or superseded session \(id).")
         }
         session.hasAgentCommand = nil
+        session.hasE2ECommand = nil
         return session
     }
 
@@ -371,10 +421,14 @@ public enum DeviceSessions {
     }
 
     private static func agentIsRunning(_ id: UUID) -> Bool {
-        let lock = open(directory.appending(path: "agent-\(id.uuidString).lock").path, O_RDONLY | O_CLOEXEC)
+        lockIsHeld("agent-\(id.uuidString)")
+    }
+
+    private static func lockIsHeld(_ name: String) -> Bool {
+        let lock = open(directory.appending(path: name + ".lock").path, O_RDONLY | O_CLOEXEC)
         guard lock >= 0 else { return false }
         defer { close(lock) }
-        return flock(lock, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+        return flock(lock, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
     }
 
     private static func locked<T>(_ name: String, wait: Bool = true, _ body: () throws -> T) throws -> T {

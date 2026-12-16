@@ -10,7 +10,9 @@ async function readOutput(executable: string, args: string[], timeout: number) {
 }
 
 export function run(executable: string, ...args: string[]) {
-  return readOutput(executable, args, 30_000);
+  const usesXCTest = args.some(id => id.startsWith('simulator:'))
+    && (['describe', 'home', 'type'].includes(args[0]) || (args[0] === 'batch' && args[1] === 'home'));
+  return readOutput(executable, args, usesXCTest ? 180_000 : 30_000);
 }
 
 async function expectScreens(checks: { device: string; observe: () => Promise<void> }[]) {
@@ -29,19 +31,23 @@ export function fixtures() {
   }
 
   const adb = process.env.DEVICES_ADB;
-  const axe = process.env.DEVICES_AXE;
-  if (!adb?.startsWith('/nix/store/') || !axe?.startsWith('/nix/store/')) {
-    throw new Error('Run with the Nix-provided adb and AXe.');
+  const cli = process.env.DEVICES_E2E_CLI;
+  if (!adb?.startsWith('/nix/store/') || !cli) {
+    throw new Error('Run with the Nix-provided adb and the Devices CLI.');
   }
 
   const simctl = (...args: string[]) => run('/usr/bin/xcrun', 'simctl', ...args);
   const androidShell = (id: string, ...args: string[]) => run(adb, '-s', id, 'shell', ...args);
-  const iosTree = (id: string) => readOutput(axe, ['describe-ui', '--minimal-keys', '--udid', id], 8_000);
+  const iosTree = (id: string) => run(cli, 'describe', `simulator:${id}`);
   const androidActivity = (id: string) => readOutput(adb, ['-s', id, 'shell', 'dumpsys', 'activity', 'activities'], 8_000);
   const homeIcons = /"AXUniqueId"\s*:\s*"Home screen icons"/;
 
   async function expectReady() {
     await Promise.all([
+      ...members.map(async id => {
+        const diagnostic: unknown = JSON.parse(await run(cli, 'diagnose', id));
+        expect(diagnostic).toMatchObject({ deviceID: id, ready: true });
+      }),
       ...ios.map(id => simctl('getenv', id, 'HOME')),
       ...android.map(async id => {
         expect((await androidShell(id, 'getprop', 'sys.boot_completed')).trim(), id).toBe('1');

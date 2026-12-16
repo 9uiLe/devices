@@ -194,7 +194,9 @@ private struct SessionSnapshot: Equatable, Identifiable, Sendable {
         guard let assignment = session.assignment else { return nil }
         self.session = session
         self.assignment = assignment
-        if session.hasAgentCommand == true {
+        if session.hasE2ECommand == true {
+            leaseTitle = "E2E 実行中"
+        } else if session.hasAgentCommand == true {
             leaseTitle = "エージェント使用中"
         } else if session.leaseUntil != nil && !session.isInUse {
             leaseTitle = "利用期限切れ"
@@ -222,7 +224,8 @@ private struct SessionCanvas: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if let leaseTitle {
-                    Label(leaseTitle, systemImage: session.hasAgentCommand == true ? "person.fill" : "person")
+                    Label(leaseTitle, systemImage: session.hasE2ECommand == true
+                          ? "lock.fill" : session.hasAgentCommand == true ? "person.fill" : "person")
                         .font(.caption)
                         .fixedSize()
                         .accessibilityIdentifier("session-usage")
@@ -263,7 +266,8 @@ private struct SessionCanvas: View {
     @ViewBuilder
     private func preview(_ member: GroupMember, asTile: Bool) -> some View {
         if let device = inventory.devices.first(where: member.matches) {
-            DeviceWorkspace(device: device, recordings: recordings,
+            DeviceWorkspace(device: device, sessionID: session.id, isE2ELocked: session.hasE2ECommand == true,
+                            recordings: recordings,
                             refresh: refresh, isGroupTile: asTile)
                 .id(device.id)
         } else if isStarting {
@@ -293,6 +297,8 @@ private extension DeviceSession {
 
 private struct DeviceWorkspace: View {
     let device: Device
+    let sessionID: UUID
+    let isE2ELocked: Bool
     let recordings: WorkspaceRecordings
     let refresh: () async -> Void
     var isGroupTile = false
@@ -309,6 +315,8 @@ private struct DeviceWorkspace: View {
     @GestureState private var touching = false
     @State private var failure: String?
     @State private var showError = false
+    @State private var diagnostics = ""
+    @State private var showsDiagnostics = false
 
     private var recording: WorkspaceRecordings.State? { recordings.active[device.id] }
     private var isRecording: Bool { recording?.canStop == true }
@@ -323,8 +331,8 @@ private struct DeviceWorkspace: View {
             .task(id: PreviewTarget(ready: device.isReady, androidDisplay: androidDisplay)) {
                 await updatePreview()
             }
-            .task(id: PreviewTarget(ready: device.isReady, androidDisplay: androidDisplay)) {
-                guard device.isReady, device.platform == .simulator || androidDisplay != nil else { return }
+            .task(id: PreviewTarget(ready: device.isReady && !isE2ELocked, androidDisplay: androidDisplay)) {
+                guard device.isReady, !isE2ELocked, device.platform == .simulator || androidDisplay != nil else { return }
                 let input = PreviewInput()
                 previewInput = input
                 defer {
@@ -332,7 +340,15 @@ private struct DeviceWorkspace: View {
                     if previewInput === input { previewInput = nil }
                 }
                 await PreviewInput.forward(input.stream, to: device,
-                                           androidRotation: androidDisplay?.display.consoleRotation) { present($0) }
+                                           androidRotation: androidDisplay?.display.consoleRotation,
+                                           sessionID: sessionID) { present($0) }
+            }
+            .onChange(of: isE2ELocked) { _, locked in
+                if locked {
+                    showsTextEntry = false
+                    showsDiagnostics = false
+                    previewInput?.close()
+                }
             }
             .onChange(of: touching) { _, active in
                 if !active { previewInput?.lift() }
@@ -341,6 +357,11 @@ private struct DeviceWorkspace: View {
                 Button("閉じる", role: .cancel) {}
             } message: {
                 Text(failure ?? "")
+            }
+            .alert("入力の診断", isPresented: $showsDiagnostics) {
+                Button("閉じる", role: .cancel) {}
+            } message: {
+                Text(diagnostics)
             }
     }
 
@@ -353,15 +374,17 @@ private struct DeviceWorkspace: View {
 
     private var floatingControls: some View {
         Group {
-            if #available(macOS 26, *) {
-                GlassEffectContainer(spacing: controlButtonSpacing) {
+            if !isE2ELocked {
+                if #available(macOS 26, *) {
+                    GlassEffectContainer(spacing: controlButtonSpacing) {
+                        floatingControlStack
+                    }
+                } else {
                     floatingControlStack
                 }
-            } else {
-                floatingControlStack
             }
         }
-        .frame(width: controlRailWidth)
+        .frame(width: isE2ELocked ? 0 : controlRailWidth)
     }
 
     private var floatingControlStack: some View {
@@ -376,6 +399,7 @@ private struct DeviceWorkspace: View {
                         .accessibilityIdentifier("home-\(device.id)")
                         .disabled(busy)
                     floatingButton("端末にテキストを入力", symbol: "keyboard") {
+                        guard !DeviceSessions.isE2ERunning(sessionID) else { return }
                         showsTextEntry.toggle()
                     }
                     .accessibilityIdentifier("keyboard-\(device.id)")
@@ -394,10 +418,14 @@ private struct DeviceWorkspace: View {
                 floatingButton(recordingTitle,
                                symbol: isRecording ? "stop.circle.fill" : "record.circle",
                                tint: isRecording ? .red : .primary) {
+                    guard !DeviceSessions.isE2ERunning(sessionID) else { return }
                     recordings.toggle(device)
                 }
                 .accessibilityIdentifier("recording-\(device.id)")
                 .disabled(recordingDisabled)
+                floatingButton("入力の診断", symbol: "stethoscope", action: diagnose)
+                    .accessibilityIdentifier("diagnose-\(device.id)")
+                    .disabled(busy)
             }
         }
     }
@@ -452,7 +480,7 @@ private struct DeviceWorkspace: View {
             display(pixelSize: pixelSize) {
                 AndroidCanvas(source: source)
             }
-        case .frame(let image, _):
+        case .frame(let image):
             let bitmap = image.representations.first
             let pixels = bitmap.map { CGSize(width: $0.pixelsWide, height: $0.pixelsHigh) } ?? image.size
             display(pixelSize: pixels) {
@@ -509,7 +537,7 @@ private struct DeviceWorkspace: View {
     ) -> some View {
         GeometryReader { geometry in
             let bezelWidth: CGFloat = isGroupTile ? 3 : 6
-            let railSpace = controlRailWidth + controlRailGap
+            let railSpace = isE2ELocked ? 0 : controlRailWidth + controlRailGap
             let availableWidth = geometry.size.width - railSpace
             let scale = max(0, min(
                 (availableWidth - 2 * bezelWidth) / pixelSize.width,
@@ -525,18 +553,20 @@ private struct DeviceWorkspace: View {
                 .allowsHitTesting(false)
                 .clipShape(.rect(cornerRadius: displayCorners))
                 .overlay {
-                    touchSurface
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .updating($touching) { _, active, _ in active = true }
-                                .onChanged { gesture in
-                                    updateTouch(gesture, in: size, pixelSize: pixelSize)
-                                }
-                                .onEnded { gesture in
-                                    updateTouch(gesture, in: size, pixelSize: pixelSize)
-                                    previewInput?.lift()
-                                }
-                        )
+                    if !isE2ELocked {
+                        touchSurface
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .updating($touching) { _, active, _ in active = true }
+                                    .onChanged { gesture in
+                                        updateTouch(gesture, in: size, pixelSize: pixelSize)
+                                    }
+                                    .onEnded { gesture in
+                                        updateTouch(gesture, in: size, pixelSize: pixelSize)
+                                        previewInput?.lift()
+                                    }
+                            )
+                    }
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(device.name)の画面、\(preview.status ?? device.statusTitle)")
@@ -651,23 +681,11 @@ private struct DeviceWorkspace: View {
             guard !Task.isCancelled else { return }
         }
 
-        if let stream = Devices.streamCommand(device) {
-            do {
-                let frames = try ScreenFrames.open(executable: stream.executable, arguments: stream.arguments)
-                for try await frame in frames {
-                    guard !Task.isCancelled else { return }
-                    if let image = NSImage(data: frame) { preview = .frame(image, live: true) }
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-            }
-        }
-
         while !Task.isCancelled {
             do {
                 let data = try await Task.detached { try Devices.screenshot(target) }.value
                 guard !Task.isCancelled else { return }
-                if let image = NSImage(data: data) { preview = .frame(image, live: false) }
+                if let image = NSImage(data: data) { preview = .frame(image) }
             } catch {
                 guard !Task.isCancelled else { return }
                 preview = .unavailable(error.localizedDescription)
@@ -677,6 +695,10 @@ private struct DeviceWorkspace: View {
     }
 
     private func updateTouch(_ gesture: DragGesture.Value, in size: CGSize, pixelSize: CGSize) {
+        guard !DeviceSessions.isE2ERunning(sessionID) else {
+            previewInput?.lift()
+            return
+        }
         guard let target = PreviewInput.targetSize(
             for: device.platform, frame: pixelSize, display: androidDisplay?.display.size
         ) else { return }
@@ -705,6 +727,16 @@ private struct DeviceWorkspace: View {
         }
     }
 
+    private func diagnose() {
+        guard !busy, !DeviceSessions.isE2ERunning(sessionID) else { return }
+        busy = true
+        Task {
+            diagnostics = await Task.detached { Devices.diagnose(device).summary }.value
+            busy = false
+            if !DeviceSessions.isE2ERunning(sessionID) { showsDiagnostics = true }
+        }
+    }
+
     private func chooseDestination(filename: String, type: UTType, save: @escaping (URL) -> Void) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = filename
@@ -719,11 +751,23 @@ private struct DeviceWorkspace: View {
         completion: @escaping () async -> Void = {}
     ) {
         guard !busy else { return }
+        guard !DeviceSessions.isE2ERunning(sessionID) else {
+            starting = false
+            return
+        }
         busy = true
         Task {
             defer { busy = false }
             do {
-                try await Task.detached(operation: operation).value
+                let didRun = try await Task.detached {
+                    guard let lease = try DeviceSessions.acquireManualInput(sessionID) else { return false }
+                    try withExtendedLifetime(lease, operation)
+                    return true
+                }.value
+                guard didRun else {
+                    starting = false
+                    return
+                }
                 await completion()
             } catch {
                 starting = false
@@ -775,7 +819,7 @@ private enum Preview {
     case waiting
     case native(SurfaceMailbox, CGSize)
     case android(AndroidImageSurface, CGSize)
-    case frame(NSImage, live: Bool)
+    case frame(NSImage)
     case unavailable(String)
 
     var status: String? {
@@ -783,8 +827,7 @@ private enum Preview {
         case .waiting: nil
         case .native: "GPU ライブ映像"
         case .android(_, let size): "ライブ映像  \(Int(size.width)) × \(Int(size.height))"
-        case .frame(_, true): "ライブ映像"
-        case .frame(_, false): "画面を定期取得"
+        case .frame: "画面を定期取得"
         case .unavailable: "画面取得エラー"
         }
     }

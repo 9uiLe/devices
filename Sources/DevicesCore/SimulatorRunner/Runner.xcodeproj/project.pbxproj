@@ -1,0 +1,40 @@
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        000000000000000000000001 = {isa = PBXProject; buildConfigurationList = 000000000000000000000002; compatibilityVersion = "Xcode 14.0"; mainGroup = 000000000000000000000003; productRefGroup = 000000000000000000000004; targets = (000000000000000000000005); };
+        000000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (000000000000000000000006); defaultConfigurationName = Release; };
+        000000000000000000000003 = {isa = PBXGroup; children = (000000000000000000000007, 000000000000000000000004); sourceTree = "<group>"; };
+        000000000000000000000004 = {isa = PBXGroup; children = (000000000000000000000008); name = Products; sourceTree = "<group>"; };
+        000000000000000000000005 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 000000000000000000000009;
+            buildPhases = (000000000000000000000010);
+            name = DevicesSimulatorRunner;
+            productName = DevicesSimulatorRunner;
+            productReference = 000000000000000000000008;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        000000000000000000000006 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphonesimulator; IPHONEOS_DEPLOYMENT_TARGET = 17.0; }; name = Release; };
+        000000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = Runner.m; sourceTree = "<group>"; };
+        000000000000000000000008 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = DevicesSimulatorRunner.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        000000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (000000000000000000000011); defaultConfigurationName = Release; };
+        000000000000000000000010 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000012); runOnlyForDeploymentPostprocessing = 0; };
+        000000000000000000000011 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CLANG_ENABLE_MODULES = YES;
+                CLANG_ENABLE_OBJC_ARC = YES;
+                CODE_SIGNING_ALLOWED = NO;
+                GENERATE_INFOPLIST_FILE = YES;
+                PRODUCT_BUNDLE_IDENTIFIER = local.devices.workspace.simulator-runner;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                TARGETED_DEVICE_FAMILY = "1,2";
+            };
+            name = Release;
+        };
+        000000000000000000000012 = {isa = PBXBuildFile; fileRef = 000000000000000000000007; };
+    };
+    rootObject = 000000000000000000000001;
+}

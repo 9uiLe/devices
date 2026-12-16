@@ -1,6 +1,6 @@
 # 端末グループの構成
 
-CLI と SwiftUI は [DevicesCore](../Sources/DevicesCore/Devices.swift) を共有します。Swift 側でセッションの確保とネイティブ API のライフサイクルを扱い、[Rust Core](../Rust/DevicesCore/src/lib.rs) に端末の検出・照合と操作の実行を渡します。制御は C ABI 経由で、ライブ映像は [iOS の IOSurface とビデオレイヤー、Android の共有メモリと CALayer](../Sources/DevicesApp/SurfaceCanvas.swift) で処理します。ライブ映像を制御リクエストから分離すると、端末の操作にフレームの転送を伴いません。
+CLI と SwiftUI は [DevicesCore](../Sources/DevicesCore/Devices.swift) を共有します。Swift 側でセッションの確保とネイティブ API のライフサイクルを扱い、[Rust Core](../Rust/DevicesCore/src/lib.rs) に端末の検出と外部コマンドの実行を渡します。[DeviceBatch](../Sources/DevicesCore/DeviceBatch.swift) が端末を照合し、別端末の操作を並列実行します。同一プロセス内では同じ端末のバッチ操作を直列化します。制御は C ABI 経由で、ライブ映像は [iOS の IOSurface とビデオレイヤー、Android の共有メモリと CALayer](../Sources/DevicesApp/SurfaceCanvas.swift) で処理します。ライブ映像を制御リクエストから分離すると、端末の操作にフレームの転送を伴いません。
 
 ## 操作と端末の照合
 
@@ -24,20 +24,22 @@ CoreSimulator は同じ IOSurface を更新します。[SimulatorFramePool](../S
 
 共有メモリが利用できない場合は従来の ADB 転送を使います。タッチ座標はすべての経路で Android の表示サイズを基準にします。
 
-## AXe の応答待ち
+## 入力の診断
 
-iOS プレビューの通常のタッチ操作は SimulatorKit を使います。AXe を使う経路には、コマンドごとに次の上限があります。
+[診断](../Sources/DevicesCore/InputDiagnostics.swift) はユーザーの画面に入力せずに実行します。`session wait` もこの判定を使います。診断用の外部コマンドには 5 秒の期限を設け、時間切れになったプロセスを終了して回収します。端末一覧の取得は別です。
 
-| 対象 | 待ち時間 |
-| --- | --- |
-| ホーム、タップ、スワイプ | 5 秒 |
-| UI ツリー取得（代替入力での画面サイズ取得を含む） | 10 秒 |
-| 文字入力 | 10 秒に UTF-8 の 1 バイトあたり 6 ミリ秒を加算、最大 30 秒 |
-| 映像 | 最初のフレームは 5 秒、以降は直前のフレームから 3 秒 |
+- iOS は起動状態、SpringBoard と backboardd の実行、SimulatorKit の HID 接続を確認します。
+- Android は起動完了、InputDispatcher の有効化、配信停止の解除、メインディスプレイのフォーカスを確認します。判別できない出力は成功扱いにしません。
 
-[コマンド実行](../Rust/DevicesCore/src/axe.rs)では標準出力と標準エラーを並行して読みます。期限を過ぎたら、その呼び出しが起動した AXe だけを終了して終了状態を回収します。端末ごとの操作ロックと画面の処理中表示が解除され、次の操作で改めて接続します。送信済みの操作は再送しません。端末一覧の取得など、AXe 以外の待ち時間は表に含みません。
+いずれもアプリ内のイベント処理や描画の完了までは保証しません。E2E では入力後の期待要素を各 OS で検証します。
 
-[映像受信](../Sources/DevicesApp/ScreenFrames.swift)では長さのヘッダーと画像全体が揃うまで、同じ期限を使います。期限を過ぎると該当する配信を終了し、プレビューはスクリーンショットを取得します。各取得の後に 1 秒待ちます。プレビューを開き直すとライブ配信を再試行します。
+## iOS の入力
+
+[LiveTouch](../Sources/DevicesCore/LiveTouch.swift) は CoreSimulator の端末情報が更新されたら、次の押下前に HID 接続を開き直します。メタデータを確認できない場合は操作ごとに接続を開きます。ドラッグの途中では接続を切り替えません。映像の取得に失敗すると、スクリーンショットの定期更新に切り替えます。
+
+[SimulatorAutomation](../Sources/DevicesCore/SimulatorAutomation.swift) はホーム、文字入力、UI ツリー、ラベル・ID 検索に XCTest を使います。HID を開けなかった場合も、指を離した時点で開始位置と終了位置を XCTest に渡します。すでに送信を試みた操作は二重入力を避けるため再送しません。XCTest ではドラッグ途中の軌跡は再現できません。
+
+補助プロセスは Xcode とソースごとにビルドを再利用します。ビルドは最大 120 秒、ワーカーの準備は 40 秒、個々の要求は 10 秒待ちます。端末ごとにロックし、要求ごとに別ディレクトリを使います。無操作のまま 45 秒経つと終了します。タイムアウトしたワーカーの応答は次の操作に流用しません。SimulatorKit、前面アプリの取得、テキスト入力先の判定には非公開 API が含まれるため、Xcode 更新時に動作確認が必要です。
 
 ## Android の入力
 

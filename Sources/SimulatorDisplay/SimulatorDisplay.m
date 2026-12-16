@@ -14,6 +14,9 @@
 - (id)defaultDeviceSetWithError:(NSError **)error;
 - (NSArray *)devices;
 - (NSUUID *)UDID;
+- (id)deviceType;
+- (CGSize)mainScreenSize;
+- (float)mainScreenScale;
 - (id)initWithDevice:(id)device error:(NSError **)error;
 - (void)sendWithMessage:(void *)message freeWhenDone:(BOOL)freeWhenDone
         completionQueue:(dispatch_queue_t)queue completion:(void (^)(NSError *))completion;
@@ -138,6 +141,9 @@ typedef void *(*MouseMessage)(const CGPoint *, const CGPoint *, NSInteger, NSInt
         NSString *kit = [[directory stringByDeletingLastPathComponent]
                          stringByAppendingPathComponent:@"SharedFrameworks/SimulatorKit.framework"];
         NSBundle *bundle = [NSBundle bundleWithPath:kit];
+        if (!bundle) {
+            return [SimulatorDisplayCapture failedWithMessage:@"SimulatorKit is missing from the selected Xcode." error:error];
+        }
         if (![bundle loadAndReturnError:error]) { return nil; }
         Class clientClass = NSClassFromString(@"SimulatorKit.SimDeviceLegacyHIDClient");
         MouseMessage message = dlsym(RTLD_DEFAULT, "IndigoHIDMessageForMouseNSEvent");
@@ -146,6 +152,12 @@ typedef void *(*MouseMessage)(const CGPoint *, const CGPoint *, NSInteger, NSInt
             return [SimulatorDisplayCapture failedWithMessage:@"Simulator touch input is unavailable." error:error];
         }
         SimulatorTouch *touch = [SimulatorTouch new];
+        id type = [device deviceType];
+        if ([type respondsToSelector:@selector(mainScreenSize)] && [type respondsToSelector:@selector(mainScreenScale)]) {
+            CGSize pixels = [type mainScreenSize];
+            float scale = [type mainScreenScale];
+            if (scale > 0) { touch->_pointSize = CGSizeMake(pixels.width / scale, pixels.height / scale); }
+        }
         touch->_message = message;
         touch->_client = [[clientClass alloc] initWithDevice:device error:error];
         return touch->_client ? touch : nil;
