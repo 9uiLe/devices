@@ -32,10 +32,17 @@ func runSession(_ arguments: [String]) throws {
         guard let id = UUID(uuidString: arguments[1]), !arguments[3].hasPrefix("-"), !arguments[3].contains("=") else {
             throw CLIError(message: "Enter a session ID and a command to run.")
         }
-        let status = try DeviceSessions.withAgent(id) {
+        let status = try DeviceSessions.withAgent(id) { session in
             let process = Process()
             process.executableURL = URL(filePath: "/usr/bin/env")
             process.arguments = Array(arguments.dropFirst(3))
+            var environment = ProcessInfo.processInfo.environment
+            environment["DEVICES_SESSION_ID"] = id.uuidString
+            environment["DEVICES_IOS_ID"] = session.members.first { $0.platform == .simulator }?.id
+            let android = session.members.first { $0.platform == .android }?.id
+            environment["DEVICES_ANDROID_ID"] = android
+            environment["ANDROID_SERIAL"] = android.map { String($0.dropFirst("android:".count)) }
+            process.environment = environment
             try process.run()
             let pid = process.processIdentifier
             let signals = [SIGINT, SIGTERM, SIGHUP].map { number in
@@ -50,11 +57,15 @@ func runSession(_ arguments: [String]) throws {
             return process.terminationReason == .uncaughtSignal ? process.terminationStatus + 128 : process.terminationStatus
         }
         exit(status)
-    case "renew", "release":
+    case "renew", "release", "close":
         guard arguments.count == 2, let id = UUID(uuidString: arguments[1]) else {
             throw CLIError(message: "Provide a session ID from 'devices session list'.")
         }
-        try printJSON(arguments[0] == "renew" ? DeviceSessions.renew(id) : DeviceSessions.release(id))
+        switch arguments[0] {
+        case "renew": try printJSON(DeviceSessions.renew(id))
+        case "release": try printJSON(DeviceSessions.release(id))
+        default: try printJSON(DeviceSessions.closeSession(id))
+        }
     default:
         throw CLIError(message: "Run 'devices --help' for session commands.")
     }

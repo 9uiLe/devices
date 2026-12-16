@@ -87,6 +87,17 @@ test('shows the CLI-assigned devices and controls them in one canvas', async ({ 
 
   if (ios.length > 0 && android.length > 0) {
     await run(cli, 'session', 'release', session.id);
+    await test.step('keeps the released session visible without a status label', async () => {
+      await groupRow.tap();
+      await expect(screen.getByRole('heading', 'Devices E2E')).toBeVisible();
+      await expectPlatformIcons(groupRow, members);
+      await expect(screen.getByTestId('session-usage')).toHaveCount(0);
+      await expectPreviews(members);
+      if (process.env.DEVICES_E2E_SCREENSHOT === '1') await app.screenshot('released-canvas');
+    });
+    await run(cli, 'session', 'close', session.id);
+    await expect(groupRow).toHaveCount(0);
+    await expect(screen.getByTestId(/^preview-/)).toHaveCount(0);
     for (const assignment of [
       { name: 'iOS E2E', row: /^iOS E2E/, members: ios, screenshot: 'ios-only' },
       { name: 'Android E2E', row: /^Android E2E/, members: android, screenshot: 'android-only' },
@@ -101,13 +112,5 @@ test('shows the CLI-assigned devices and controls them in one canvas', async ({ 
         if (process.env.DEVICES_E2E_SCREENSHOT === '1') await app.screenshot(assignment.screenshot);
       });
     }
-    await test.step('reopens the released session without a status label', async () => {
-      await groupRow.tap();
-      await expect(screen.getByRole('heading', 'Devices E2E')).toBeVisible();
-      await expectPlatformIcons(groupRow, members);
-      await expect(screen.getByTestId('session-usage')).toHaveCount(0);
-      await expectPreviews(members);
-      if (process.env.DEVICES_E2E_SCREENSHOT === '1') await app.screenshot('released-canvas');
-    });
   }
 });

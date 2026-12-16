@@ -158,7 +158,13 @@ private struct Workspace: View {
                 return sessions.compactMap(SessionSnapshot.init)
             }.value
             guard !Task.isCancelled else { return }
-            if sessions != updated { sessions = updated }
+            if sessions != updated {
+                let openIDs = Set(updated.map(\.id))
+                for snapshot in sessions ?? [] where !openIDs.contains(snapshot.id) {
+                    for member in snapshot.session.members { recordings.stop(member.id) }
+                }
+                sessions = updated
+            }
             refreshStartingSessions()
             sessionIssue = nil
             if selectedSession == nil {

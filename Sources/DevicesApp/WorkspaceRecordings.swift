@@ -30,9 +30,8 @@ final class WorkspaceRecordings {
 
     func toggle(_ device: Device) {
         switch active[device.id] {
-        case .recording(let recording):
-            active[device.id] = .finishing
-            recording.stop()
+        case .recording:
+            stop(device.id)
         case .none:
             active[device.id] = .starting
             Task { await capture(device) }
@@ -41,17 +40,31 @@ final class WorkspaceRecordings {
         }
     }
 
-    func stopAll() {
-        for state in active.values {
-            if case .recording(let recording) = state { recording.stop() }
+    func stop(_ id: Device.ID) {
+        switch active[id] {
+        case .starting:
+            active[id] = .finishing
+        case .recording(let recording):
+            active[id] = .finishing
+            recording.stop()
+        case .finishing, .none:
+            break
         }
+    }
+
+    func stopAll() {
+        for id in active.keys { stop(id) }
     }
 
     private func capture(_ device: Device) async {
         defer { active[device.id] = nil }
         do {
             let recording = try await Task.detached { try InteractiveRecording(device: device) }.value
-            active[device.id] = .recording(recording)
+            if case .finishing = active[device.id] {
+                recording.stop()
+            } else {
+                active[device.id] = .recording(recording)
+            }
             try await Task.detached { try await recording.finish() }.value
             active[device.id] = .finishing
             try await save(recording)
