@@ -7,6 +7,28 @@ struct PreviewTests {
     private let view = CGSize(width: 360, height: 640)
     private let display = CGSize(width: 720, height: 1280)
 
+    @Test func simulatorCanDragAsSoonAsAFrameArrivesWithoutAXe() async throws {
+        let frame = CGSize(width: 1206, height: 2622)
+        let target = try #require(PreviewInput.targetSize(for: .simulator, frame: frame, display: nil))
+        let input = PreviewInput()
+        let center = CGPoint(x: view.width / 2, y: view.height / 2)
+        input.update(start: center, location: center, in: view, target: target)
+        input.close()
+        var strokes = input.stream.makeAsyncIterator()
+        let stroke = try #require(await strokes.next())
+        #expect(stroke.start.x == 603 && stroke.start.y == 1311)
+        #expect(stroke.target == frame)
+        let fallback = stroke.fallbackPoint(stroke.start, display: CGSize(width: 402, height: 874))
+        #expect(fallback.x == 201 && fallback.y == 437)
+    }
+
+    @Test func androidMapsScaledFramesToTheOrientedDeviceDisplay() {
+        let frame = CGSize(width: 960, height: 540)
+        #expect(PreviewInput.targetSize(for: .android, frame: frame, display: nil) == nil)
+        #expect(PreviewInput.targetSize(for: .android, frame: frame, display: display) ==
+                CGSize(width: 1280, height: 720))
+    }
+
     @Test func dragStartsBeforeLiftAndKeepsOnlyTheLatestPendingPosition() async throws {
         let input = PreviewInput()
         let start = CGPoint(x: 180, y: 480)

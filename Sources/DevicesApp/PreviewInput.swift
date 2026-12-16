@@ -3,6 +3,18 @@ import Foundation
 
 @MainActor
 final class PreviewInput {
+    nonisolated static func targetSize(for platform: Device.Platform, frame: CGSize, display: CGSize?) -> CGSize? {
+        switch platform {
+        case .simulator: frame
+        case .android: display.map { oriented($0, like: frame) }
+        }
+    }
+
+    private nonisolated static func oriented(_ size: CGSize, like frame: CGSize) -> CGSize {
+        (frame.width > frame.height) == (size.width > size.height)
+            ? size : CGSize(width: size.height, height: size.width)
+    }
+
     struct Point: Equatable, Sendable {
         let x: Int
         let y: Int
@@ -20,6 +32,10 @@ final class PreviewInput {
         let target: CGSize
         let start: Point
         let moves: AsyncStream<Point>
+
+        func fallbackPoint(_ point: Point, display: CGSize) -> Point {
+            Point(CGPoint(x: point.x, y: point.y), in: target, target: oriented(display, like: target))
+        }
     }
 
     private let strokes: AsyncStream<Stroke>.Continuation
@@ -57,6 +73,7 @@ final class PreviewInput {
         var session = try? LiveTouch(device: device)
         for await stroke in strokes {
             guard !Task.isCancelled else { return }
+            if session == nil { session = try? LiveTouch(device: device) }
             var last = stroke.start
             do {
                 if let session {
@@ -70,10 +87,16 @@ final class PreviewInput {
                 } else {
                     for await point in stroke.moves { last = point }
                     guard !Task.isCancelled else { return }
-                    if last == stroke.start {
+                    var start = stroke.start
+                    if device.platform == .simulator {
+                        let points = try Devices.simulatorInputSize(device)
+                        start = stroke.fallbackPoint(start, display: points)
+                        last = stroke.fallbackPoint(last, display: points)
+                    }
+                    if last == start {
                         try Devices.tap(device, x: last.x, y: last.y)
                     } else {
-                        try Devices.swipe(device, fromX: stroke.start.x, fromY: stroke.start.y, toX: last.x, toY: last.y)
+                        try Devices.swipe(device, fromX: start.x, fromY: start.y, toX: last.x, toY: last.y)
                     }
                 }
             } catch {
