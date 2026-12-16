@@ -300,7 +300,8 @@ private struct DeviceWorkspace: View {
     @FocusState private var textEntryFocused: Bool
     @State private var busy = false
     @State private var starting = false
-    @State private var pendingInput: Task<Void, Never>?
+    @State private var previewInput: PreviewInput?
+    @GestureState private var touching = false
     @State private var failure: String?
     @State private var showError = false
 
@@ -316,6 +317,19 @@ private struct DeviceWorkspace: View {
             .task(id: device.isReady) { await watchAndroidDisplay() }
             .task(id: PreviewTarget(ready: device.isReady, androidDisplay: androidDisplaySize)) {
                 await updatePreview()
+            }
+            .task(id: inputSize) {
+                guard inputSize != nil, device.isReady, Devices.inputAvailable(device) else { return }
+                let input = PreviewInput()
+                previewInput = input
+                defer {
+                    input.close()
+                    if previewInput === input { previewInput = nil }
+                }
+                await PreviewInput.forward(input.stream, to: device) { present($0) }
+            }
+            .onChange(of: touching) { _, active in
+                if !active { previewInput?.lift() }
             }
             .alert("操作を完了できませんでした", isPresented: $showError) {
                 Button("閉じる", role: .cancel) {}
@@ -500,9 +514,13 @@ private struct DeviceWorkspace: View {
                         .contentShape(Rectangle())
                         .gesture(
                             DragGesture(minimumDistance: 0)
+                                .updating($touching) { _, active, _ in active = true }
+                                .onChanged { gesture in
+                                    updateTouch(gesture, in: size, pixelSize: pixelSize)
+                                }
                                 .onEnded { gesture in
-                                    guard let targetSize = touchTargetSize(for: pixelSize) else { return }
-                                    sendGesture(gesture, in: size, targetSize: targetSize)
+                                    updateTouch(gesture, in: size, pixelSize: pixelSize)
+                                    previewInput?.lift()
                                 }
                         )
                 }
@@ -606,7 +624,7 @@ private struct DeviceWorkspace: View {
                     let target = try Devices.operationTarget(device.id)
                     let frames = try AndroidFrames.open(
                         serial: target.identifier, executable: adb, displaySize: dimensions,
-                        maximumLongEdge: isGroupTile ? 512 : 640
+                        maximumLongEdge: isGroupTile ? AndroidFrames.groupLongEdge : AndroidFrames.singleLongEdge
                     )
                     for try await frame in frames {
                         guard !Task.isCancelled else { return }
@@ -650,7 +668,6 @@ private struct DeviceWorkspace: View {
     }
 
     private func touchTargetSize(for pixelSize: CGSize) -> CGSize? {
-        guard Devices.inputAvailable(device) else { return nil }
         guard let inputSize, inputSize.width > 0, inputSize.height > 0 else { return nil }
         let imageIsLandscape = pixelSize.width > pixelSize.height
         let pointsAreLandscape = inputSize.width > inputSize.height
@@ -660,32 +677,9 @@ private struct DeviceWorkspace: View {
         return inputSize
     }
 
-    private func sendGesture(_ gesture: DragGesture.Value, in size: CGSize, targetSize: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
-        func point(_ location: CGPoint) -> (Int, Int) {
-            let x = min(max(location.x / size.width, 0), 1)
-            let y = min(max(location.y / size.height, 0), 1)
-            return (min(Int(x * targetSize.width), Int(targetSize.width) - 1),
-                    min(Int(y * targetSize.height), Int(targetSize.height) - 1))
-        }
-        let (x, y) = point(gesture.startLocation)
-        let (endX, endY) = point(gesture.location)
-        let isTap = hypot(gesture.translation.width, gesture.translation.height) < 5
-        let previous = pendingInput
-        pendingInput = Task {
-            await previous?.value
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    if isTap {
-                        try Devices.tap(device, x: x, y: y)
-                    } else {
-                        try Devices.swipe(device, fromX: x, fromY: y, toX: endX, toY: endY)
-                    }
-                }.value
-            } catch {
-                present(error.localizedDescription)
-            }
-        }
+    private func updateTouch(_ gesture: DragGesture.Value, in size: CGSize, pixelSize: CGSize) {
+        guard let target = touchTargetSize(for: pixelSize) else { return }
+        previewInput?.update(start: gesture.startLocation, location: gesture.location, in: size, target: target)
     }
 
     private func sendText() {

@@ -3,10 +3,10 @@ import Darwin
 import Foundation
 
 enum AndroidFrames {
-    static func open(
-        serial: String, executable: URL, displaySize: CGSize? = nil, maximumLongEdge: Int? = 640
-    ) throws -> AsyncThrowingStream<CGImage, any Error> {
-        let displaySize = try displaySize ?? Self.displaySize(serial: serial, executable: executable)
+    static let singleLongEdge = 1280
+    static let groupLongEdge = 960
+
+    static func frameSize(_ displaySize: CGSize, maximumLongEdge: Int?) -> (width: Int, height: Int) {
         let scale: CGFloat
         if let maximumLongEdge {
             scale = min(1, CGFloat(max(2, maximumLongEdge)) / max(displaySize.width, displaySize.height))
@@ -15,6 +15,14 @@ enum AndroidFrames {
         }
         let width = max(2, Int(displaySize.width * scale) / 2 * 2)
         let height = max(2, Int(displaySize.height * scale) / 2 * 2)
+        return (width, height)
+    }
+
+    static func open(
+        serial: String, executable: URL, displaySize: CGSize? = nil, maximumLongEdge: Int? = singleLongEdge
+    ) throws -> AsyncThrowingStream<CGImage, any Error> {
+        let displaySize = try displaySize ?? Self.displaySize(serial: serial, executable: executable)
+        let (width, height) = frameSize(displaySize, maximumLongEdge: maximumLongEdge)
         let process = Process()
         let lifetime = Pipe()
         let output = Pipe()

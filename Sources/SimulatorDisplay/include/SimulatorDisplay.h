@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CGGeometry.h>
 #import <IOSurface/IOSurfaceRef.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -15,6 +16,14 @@ typedef void (^SimulatorDisplayFrame)(IOSurfaceRef surface);
 
 - (void)close;
 
+@end
+
+@interface SimulatorTouch : NSObject
++ (nullable instancetype)openWithDeveloperDirectory:(NSString *)directory
+                                  deviceIdentifier:(NSUUID *)identifier
+                                             error:(NSError **)error
+    NS_SWIFT_NAME(open(developerDirectory:deviceIdentifier:));
+- (BOOL)sendPoint:(CGPoint)point size:(CGSize)size lifted:(BOOL)lifted error:(NSError **)error;
 @end
 
 NS_ASSUME_NONNULL_END
