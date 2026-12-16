@@ -493,6 +493,16 @@ private struct DeviceWorkspace: View {
             }
     }
 
+    @ViewBuilder
+    private var touchSurface: some View {
+        let surface = Rectangle().fill(.clear).contentShape(Rectangle())
+        if #available(macOS 15, *) {
+            surface.allowsWindowActivationEvents()
+        } else {
+            surface
+        }
+    }
+
     private func display<Content: View>(
         pixelSize: CGSize, @ViewBuilder content: @escaping () -> Content
     ) -> some View {
@@ -514,9 +524,7 @@ private struct DeviceWorkspace: View {
                 .allowsHitTesting(false)
                 .clipShape(.rect(cornerRadius: displayCorners))
                 .overlay {
-                    Rectangle()
-                        .fill(.clear)
-                        .contentShape(Rectangle())
+                    touchSurface
                         .gesture(
                             DragGesture(minimumDistance: 0)
                                 .updating($touching) { _, active, _ in active = true }
