@@ -5,6 +5,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from uuid import uuid4
 
 CLI = Path(sys.argv.pop(1)).resolve(strict=True)
 
@@ -22,6 +23,18 @@ class DeviceCLIContract(unittest.TestCase):
             "CFFIXED_USER_HOME": str(home),
             "DEVICES_SESSION_HOME": str(self.sessions),
         }
+        self.env.pop("DEVICES_SESSION_ID", None)
+
+    def saved_session(self, created=1, lease=None):
+        self.sessions.mkdir(exist_ok=True)
+        session_id = str(uuid4()).upper()
+        session = {
+            "id": session_id, "name": "Android test", "createdAt": created, "leaseUntil": lease,
+            "members": [{"id": "android:emulator-5554", "name": "TestAVD"}],
+            "startup": {"submitted": {}}, "usesManagedDevices": True,
+        }
+        (self.sessions / f"{session_id}.json").write_text(json.dumps(session))
+        return session_id
 
     def cli(self, *args):
         return subprocess.run([CLI, *args], env=self.env, capture_output=True, text=True, timeout=30)
@@ -53,6 +66,74 @@ class DeviceCLIContract(unittest.TestCase):
                       "--runtime", "com.apple.CoreSimulator.SimRuntime.iOS-0",
                       reason="iOS simulator capacity reached (0/0)")
         self.assertFalse((self.state / "ManagediOS.json").exists())
+
+    def test_released_and_expired_sessions_still_own_their_device(self):
+        self.state.mkdir(parents=True)
+        self.settings.write_text('{"iosSimulators":0,"androidInstances":0}')
+        original = self.saved_session(lease=2)
+        for state in ("expired", "renewed", "released"):
+            if state == "renewed":
+                self.output("session", "renew", original)
+            if state == "released":
+                self.output("session", "release", original)
+            with self.subTest(state=state):
+                self.rejected("session", "start", "Other", "avd:TestAVD@5554", reason="capacity reached")
+                self.assertEqual([s["id"] for s in self.output("session", "list")], [original])
+        self.assertIn("closedAt", self.output("session", "close", original))
+        self.assertEqual(self.output("session", "list"), [])
+        self.rejected("session", "renew", original, reason="closed")
+
+    def test_concurrent_claims_use_distinct_ports_and_close_frees_the_original(self):
+        # No SDK is installed in this fixture. Capture the assignments saved before boot fails.
+        self.env["ANDROID_HOME"] = str(self.sessions / "missing-sdk")
+        first = self.saved_session()
+        processes = [
+            subprocess.Popen([CLI, "session", "start", name, "avd:TestAVD@5554"], env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for name in ("Second", "Third")
+        ]
+        members = []
+        for process in processes:
+            output, error = process.communicate(timeout=30)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertTrue(output, error)
+            session = json.loads(output)
+            self.assertIn("failed", session["startup"])
+            members.append(session["members"][0])
+        self.assertEqual(len({member["id"] for member in members} | {"android:emulator-5554"}), 3)
+        self.assertEqual({member["name"] for member in members}, {"TestAVD"})
+        self.output("session", "close", first)
+        result = self.cli("session", "start", "Reuse", "avd:TestAVD@5554")
+        self.assertEqual(json.loads(result.stdout)["members"][0]["id"], "android:emulator-5554")
+
+    def test_legacy_overlap_cannot_reopen_an_old_canvas(self):
+        old = self.saved_session(created=1)
+        current = self.saved_session(created=2)
+        self.assertEqual([s["id"] for s in self.output("session", "list")], [current])
+        self.rejected("session", "exec", old, "--", "/usr/bin/true", reason="superseded")
+        self.output("session", "close", current)
+        self.assertEqual(self.output("session", "list"), [])
+        self.rejected("session", "wait", old, reason="superseded")
+
+    def test_close_cannot_reassign_a_device_during_an_agent_command(self):
+        original = self.saved_session()
+        with subprocess.Popen([CLI, "session", "exec", original, "--", "/bin/sh", "-c", "echo ready; read line"],
+                              env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as agent:
+            try:
+                self.assertEqual(agent.stdout.readline().strip(), "ready")
+                self.rejected("session", "close", original, reason="active command")
+            finally:
+                agent.communicate("done\n", timeout=10)
+        self.assertIn("closedAt", self.output("session", "close", original))
+
+    def test_agent_receives_assigned_ids_and_rejects_foreign_targets(self):
+        original = self.saved_session()
+        command = ("session", "exec", original, "--")
+        result = self.cli(*command, "/bin/sh", "-c", 'echo "$DEVICES_SESSION_ID"; echo "$DEVICES_ANDROID_ID"; echo "$ANDROID_SERIAL"')
+        self.assertEqual(result.stdout.splitlines(), [original, "android:emulator-5554", "emulator-5554"])
+        self.rejected(*command, CLI, "home", "android:emulator-5556", reason="outside session")
+        self.rejected(*command, CLI, "batch", "home", "android:emulator-5554", "android:emulator-5556",
+                      reason="outside session")
 
     def test_unmanaged_devices_cannot_be_used_or_claimed(self):
         for device in ("simulator:00000000-0000-0000-0000-000000000001", "android:emulator-5554"):
