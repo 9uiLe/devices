@@ -24,7 +24,7 @@ Xcode 27（ビルド `27A266a`）と iOS 27.0 ランタイム（`24A434`）は A
 
 端末の右にある外観ボタンを押すと、端末のライトとダークが切り替わります。録画ボタンを押すと録画が始まり、同じ位置の停止ボタンを押すと保存先を選べます。保存形式は iOS が MOV、Android が MP4 です。Android の録画ツールに上限がある場合、上限に達した時点で保存先を選べます。
 
-ドラッグ中は、iOS では SimulatorKit、Android では接続を維持した ADB シェルから座標を送ります。接続できない場合は、ボタンを離してからタップやスワイプを送ります。
+ドラッグ中は、iOS では SimulatorKit、Android ではエミュレータのローカルコンソールに座標を送ります。Android で画面サイズが上書きされている場合やコンソールが使えない場合は、接続を維持した ADB シェルを使います。どちらの OS でもライブ入力が使えない場合は、ボタンを離してからタップやスワイプを送ります。
 
 iOS のミラーは CoreSimulator の描画バッファを Metal に渡します。タップとドラッグは映像上の位置を SimulatorKit に直接送ります。文字入力、UI ツリー取得、SimulatorKit が使えない場合の座標取得と入力には、Nix が提供する [AXe](https://github.com/cameroncooke/AXe/releases/tag/v2.2.0) を使います。`./scripts/run-app.sh` は Nix のツールパスを GUI アプリに引き継ぎます。
 
@@ -133,6 +133,22 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 ```
 
 iOS は停止中も 1 台として数え、Xcode から端末を削除すると枠が空きます。Android は停止するとその枠が空きます。
+
+### iOS の起動時間とメモリを調べる
+
+`target` に管理対象の `simulator:<UDID>` を指定します。
+
+```sh
+"$cli" boot "$target" --measure
+"$cli" inspect "$target"
+"$cli" inspect "$target" --requires push,storekit,universal-links
+```
+
+`boot --measure` は起動前の状態と、起動完了を待つ `simctl bootstatus -b` の所要秒数を返します。起動済みの端末を再起動しません。
+
+`inspect` は起動済みの端末から iOS ランタイム、プロセス数、メモリ使用量とサービスの登録状況を読み取ります。simslim のインストールは不要です。サービスの有効化や無効化、端末設定の変更は行いません。
+
+`--requires` には `push`、`storekit`、`universal-links`、`icloud`、`widgets` をカンマ区切りで指定できます。必要なサービスが無効または未確認なら JSON を出力して非ゼロで終了します。登録が確認できても、通知の配信や購入などアプリの機能が動作するかは別途テストしてください。
 
 ## 端末操作の E2E を実行する
 

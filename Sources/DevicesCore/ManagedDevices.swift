@@ -23,7 +23,7 @@ enum ManagedDevices {
             return process.pbi_start_tvsec == startSeconds && process.pbi_start_tvusec == startMicroseconds
         }
 
-        func ownsConsole(_ serial: String) -> Bool {
+        func ownsConsole(_ serial: String, clientPort: UInt16? = nil) -> Bool {
             guard let port = UInt16(serial.dropFirst("emulator-".count)) else { return false }
             let stride = MemoryLayout<proc_fdinfo>.stride
             let requiredBytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
@@ -40,8 +40,10 @@ enum ManagedDevices {
                 guard proc_pidfdinfo(pid, descriptor.proc_fd, PROC_PIDFDSOCKETINFO, &info, socketSize) == socketSize,
                       Int(info.psi.soi_kind) == SOCKINFO_TCP else { return false }
                 let tcp = info.psi.soi_proto.pri_tcp
-                return tcp.tcpsi_state == TSI_S_LISTEN
-                    && UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport)) == port
+                guard UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport)) == port else { return false }
+                guard let clientPort else { return tcp.tcpsi_state == TSI_S_LISTEN }
+                return tcp.tcpsi_state == TSI_S_ESTABLISHED
+                    && UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_fport)) == clientPort
             } && isRunning
         }
 
