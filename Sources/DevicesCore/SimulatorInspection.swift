@@ -64,7 +64,7 @@ public struct SimulatorInspection: Encodable, Sendable {
               pid > 1, let root = usage(pid), root.ri_proc_start_abstime <= started else {
             throw DeviceError("Could not identify the simulator's launchd process.")
         }
-        let checks = try await serviceChecks(jobs: jobs, overrides: overrides)
+        let checks = try await Services(jobs: jobs, overrides: overrides).checks
         let pids = try descendants(of: pid)
         let samples = pids.compactMap(usage)
         guard let current = usage(pid), current.ri_proc_start_abstime == root.ri_proc_start_abstime else {
@@ -77,27 +77,42 @@ public struct SimulatorInspection: Encodable, Sendable {
                     features: checks, unmetRequirements: missing)
     }
 
-    static func serviceChecks(jobs: String, overrides: String) throws -> [String: Check] {
-        let rows = jobs.split(whereSeparator: \.isNewline).map { $0.split(whereSeparator: \.isWhitespace) }
-        let lines = overrides.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-        guard rows.first == ["PID", "Status", "Label"], lines.first == "disabled services = {", lines.last == "}" else {
-            throw DeviceError("Unrecognized simulator launchctl output.")
-        }
-        let registered = Set(rows.dropFirst().compactMap { $0.count == 3 ? String($0[2]) : nil })
-        let disabled = try Set(lines.dropFirst().dropLast().compactMap { line -> String? in
-            let fields = line.split(whereSeparator: \.isWhitespace)
-            guard fields.count == 3, fields[1] == "=>", ["disabled", "enabled"].contains(fields[2]) else {
-                throw DeviceError("Unrecognized simulator service override.")
+    struct Services: Sendable {
+        let registered: Set<String>
+        let disabled: Set<String>
+
+        init(jobs: String, overrides: String) throws {
+            let rows = jobs.split(whereSeparator: \.isNewline).map { $0.split(whereSeparator: \.isWhitespace) }
+            guard rows.first == ["PID", "Status", "Label"] else {
+                throw DeviceError("Unrecognized simulator launchctl output.")
             }
-            guard fields[2] == "disabled" else { return nil }
-            return fields[0].trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-        })
-        return Dictionary(uniqueKeysWithValues: Feature.allCases.map { feature in
-            let off = feature.services.filter(disabled.contains)
-            let unknown = feature.services.filter { !registered.contains($0) && !disabled.contains($0) }
-            let available = feature.services.filter { registered.contains($0) && !disabled.contains($0) }
-            return (feature.rawValue, Check(registered: available, disabled: off, unverified: unknown))
-        })
+            registered = Set(rows.dropFirst().compactMap { $0.count == 3 ? String($0[2]) : nil })
+            let lines = overrides.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            if lines == ["disabled services = (no disabled services)"] {
+                disabled = []
+                return
+            }
+            guard lines.first == "disabled services = {", lines.last == "}" else {
+                throw DeviceError("Unrecognized simulator service overrides.")
+            }
+            disabled = try Set(lines.dropFirst().dropLast().compactMap { line -> String? in
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                guard fields.count == 3, fields[1] == "=>", ["disabled", "enabled"].contains(fields[2]) else {
+                    throw DeviceError("Unrecognized simulator service override.")
+                }
+                guard fields[2] == "disabled" else { return nil }
+                return fields[0].trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            })
+        }
+
+        var checks: [String: Check] {
+            Dictionary(uniqueKeysWithValues: Feature.allCases.map { feature in
+                let off = feature.services.filter(disabled.contains)
+                let unknown = feature.services.filter { !registered.contains($0) && !disabled.contains($0) }
+                let available = feature.services.filter { registered.contains($0) && !disabled.contains($0) }
+                return (feature.rawValue, Check(registered: available, disabled: off, unverified: unknown))
+            })
+        }
     }
 
     private static func usage(_ pid: pid_t) -> rusage_info_v2? {
