@@ -26,11 +26,16 @@ struct SimulatorAppRemovalTests {
 
         let removal = try writeOperation("MILaunchServicesUnregisterOperation")
         #expect(SimulatorAppRemoval.isPending(in: directory))
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
-            try? FileManager.default.removeItem(at: removal)
+        let start = ContinuousClock.now
+        var now = start
+        SimulatorAppRemoval.wait(in: directory, now: { now }) { interval in
+            now += .seconds(interval)
+            if now - start >= .milliseconds(100) {
+                do { try FileManager.default.removeItem(at: removal) }
+                catch { Issue.record(error) }
+            }
         }
-        let elapsed = ContinuousClock().measure { SimulatorAppRemoval.wait(in: directory, timeout: .seconds(3)) }
-        #expect(elapsed < .seconds(2))
+        #expect(now - start == .milliseconds(100))
         #expect(!SimulatorAppRemoval.isPending(in: directory))
         #expect(FileManager.default.fileExists(atPath: install.path))
     }
@@ -39,9 +44,12 @@ struct SimulatorAppRemovalTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let removal = try writeOperation("MILaunchServicesUnregisterOperation")
         let original = try Data(contentsOf: removal)
-        let elapsed = ContinuousClock().measure { SimulatorAppRemoval.wait(in: directory, timeout: .milliseconds(100)) }
-        #expect(elapsed >= .milliseconds(100))
-        #expect(elapsed < .seconds(2))
+        let start = ContinuousClock.now
+        var now = start
+        SimulatorAppRemoval.wait(in: directory, now: { now }) { interval in
+            now += .seconds(interval)
+        }
+        #expect(now - start == .seconds(10))
         #expect(try Data(contentsOf: removal) == original)
     }
 }

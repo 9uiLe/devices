@@ -2,10 +2,14 @@ import Foundation
 
 enum SimulatorAppRemoval {
     // Interrupting an unregister operation can force a full app scan on the next boot.
-    static func wait(in directory: URL, timeout: Duration = .seconds(10)) {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline && isPending(in: directory) {
-            Thread.sleep(forTimeInterval: 0.05)
+    static func wait(
+        in directory: URL,
+        now: () -> ContinuousClock.Instant = { .now },
+        sleep: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:)
+    ) {
+        let deadline = now() + .seconds(10)
+        while now() < deadline && isPending(in: directory) {
+            sleep(0.05)
         }
     }
 
