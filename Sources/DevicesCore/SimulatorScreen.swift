@@ -30,7 +30,42 @@ enum SimulatorScreen: Equatable {
         return try parse(String(decoding: data, as: UTF8.self))
     }
 
-    static func recover(_ device: Device) throws {
+    static func wakeForUnlock(_ device: Device, input: LiveTouch) throws {
+        try wakeForUnlock(read: { try read(device) }, canReuse: { input.canReuse }, pressHome: input.pressHomeButton)
+    }
+
+    static func wakeForUnlock(
+        read: () throws -> Self, canReuse: () -> Bool, pressHome: () throws -> Void, timeout: Duration = .seconds(6)
+    ) throws {
+        func checkInput() throws {
+            try Task.checkCancellation()
+            guard canReuse() else { throw DeviceError("Simulator input connection changed.") }
+        }
+        func readLockedState() throws -> Self {
+            try checkInput()
+            let screen = try read()
+            try checkInput()
+            guard screen == .locked || screen == .lockedAndBlanked else {
+                throw DeviceError("The simulator is no longer on the lock screen.")
+            }
+            return screen
+        }
+
+        guard try readLockedState() == .lockedAndBlanked else { return }
+        try pressHome()
+        let deadline = ContinuousClock.now + timeout
+        var previouslyLit = false
+        repeat {
+            let lit = try readLockedState() == .locked
+            if lit && previouslyLit { return }
+            previouslyLit = lit
+            guard ContinuousClock.now < deadline else { break }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while ContinuousClock.now < deadline
+        throw DeviceError("Could not confirm the wake transition.")
+    }
+
+    static func recover(_ device: Device, beforeLock: () throws -> Void = {}) throws {
         let input = try LiveTouch(device: device)
         guard let size = input.simulatorPointSize else { throw DeviceError("Missing simulator screen size.") }
         // Normal unlock can briefly report a blank screen. Never toggle a healthy or deliberately locked device.
@@ -46,13 +81,12 @@ enum SimulatorScreen: Equatable {
             throw DeviceError(failure)
         }
 
+        try beforeLock()
         try input.pressLockButton()
-        // On 24A434 a second press during the always-on transition can leave the backlight off.
+        // Let the always-on transition settle before waking the lock screen.
         Thread.sleep(forTimeInterval: 2)
         try awaitState(.lockedAndBlanked, failure: "Could not confirm simulator screen lock.")
-        try input.pressLockButton()
-        Thread.sleep(forTimeInterval: 1)
-        try awaitState(.locked, failure: "Could not confirm the wake transition.")
+        try wakeForUnlock(device, input: input)
 
         let frames = OSAllocatedUnfairLock(initialState: 0)
         let capture = try SimulatorFrames.open(device) { _ in frames.withLock { $0 += 1 } }

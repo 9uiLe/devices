@@ -25,6 +25,7 @@ typedef void (^SimulatorDisplayFrame)(IOSurfaceRef surface);
                                              error:(NSError **)error
     NS_SWIFT_NAME(open(developerDirectory:deviceIdentifier:));
 - (BOOL)pressLockButtonWithError:(NSError **)error;
+- (BOOL)pressHomeButtonWithError:(NSError **)error;
 - (BOOL)sendPoint:(CGPoint)point size:(CGSize)size lifted:(BOOL)lifted error:(NSError **)error;
 @end
 

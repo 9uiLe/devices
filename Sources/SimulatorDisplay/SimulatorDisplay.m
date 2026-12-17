@@ -182,19 +182,28 @@ typedef void *(*MouseMessage)(const CGPoint *, const CGPoint *, NSInteger, NSInt
 
 - (BOOL)pressLockButtonWithError:(NSError **)error
 {
+    return [self pressButton:1 error:error];
+}
+
+- (BOOL)pressHomeButtonWithError:(NSError **)error
+{
+    return [self pressButton:0 error:error];
+}
+
+- (BOOL)pressButton:(int)code error:(NSError **)error
+{
     @try {
         void *(*button)(int, int, int) = dlsym(RTLD_DEFAULT, "IndigoHIDMessageForButton");
         if (!button) {
-            [SimulatorDisplayCapture failedWithMessage:@"Simulator lock button unavailable." error:error];
+            [SimulatorDisplayCapture failedWithMessage:@"Simulator button input is unavailable." error:error];
             return NO;
         }
-        // SimulatorKit lock button, down/up, HID button event.
-        BOOL pressed = [self sendMessage:button(1, 1, 0x33) error:error];
+        BOOL pressed = [self sendMessage:button(code, 1, 0x33) error:error];
         [NSThread sleepForTimeInterval:0.08];
-        BOOL released = [self sendMessage:button(1, 2, 0x33) error:pressed ? error : NULL];
+        BOOL released = [self sendMessage:button(code, 2, 0x33) error:pressed ? error : NULL];
         return pressed && released;
     } @catch (NSException *exception) {
-        [SimulatorDisplayCapture failedWithMessage:exception.reason ?: @"Simulator lock button failed." error:error];
+        [SimulatorDisplayCapture failedWithMessage:exception.reason ?: @"Simulator button input failed." error:error];
         return NO;
     }
 }

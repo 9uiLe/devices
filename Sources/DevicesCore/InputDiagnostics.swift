@@ -49,6 +49,13 @@ public struct InputDiagnostics: Encodable, Sendable {
 }
 
 extension Devices {
+    static func simulatorRuntime(_ device: Device) -> String? {
+        struct Metadata: Decodable { let runtime: String }
+        guard let id = UUID(uuidString: device.identifier),
+              let data = try? Data(contentsOf: SimulatorFrames.metadata(id)) else { return nil }
+        return try? PropertyListDecoder().decode(Metadata.self, from: data).runtime
+    }
+
     public static func diagnose(_ device: Device) -> InputDiagnostics {
         var checks = ["booted": device.isReady]
         let route = device.platform == .simulator ? "SimulatorKit HID" : "ADB InputDispatcher"
@@ -64,11 +71,7 @@ extension Devices {
             try ManagedDevices.require(device)
             switch device.platform {
             case .simulator:
-                struct Metadata: Decodable { let runtime: String }
-                if let id = UUID(uuidString: device.identifier),
-                   let metadata = try? Data(contentsOf: SimulatorFrames.metadata(id)) {
-                    runtime = try? PropertyListDecoder().decode(Metadata.self, from: metadata).runtime
-                }
+                runtime = simulatorRuntime(device)
                 let data = try RustCore.call(.probe(executable: "/usr/bin/xcrun", arguments: [
                     "simctl", "spawn", device.identifier, "launchctl", "list",
                 ]))
