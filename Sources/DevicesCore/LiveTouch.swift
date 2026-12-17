@@ -52,10 +52,19 @@ public final class LiveTouch {
     }
 
     func pressLockButton() throws {
+        try pressSimulatorButton { try $0.pressLockButton() }
+    }
+
+    func pressHomeButton() throws {
+        try pressSimulatorButton { try $0.pressHomeButton() }
+    }
+
+    private func pressSimulatorButton(_ press: (SimulatorTouch) throws -> Void) throws {
+        try Task.checkCancellation()
         guard case .simulator(let client, _, _) = connection, canReuse else {
             throw DeviceError("Simulator input connection changed.")
         }
-        try client.pressLockButton()
+        try press(client)
     }
 
     public func send(_ phase: Phase, x: Int, y: Int, in size: CGSize) throws {

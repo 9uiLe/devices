@@ -409,22 +409,32 @@ public enum DeviceSessions {
         }
     }
 
-    public static func recoverDisplay(_ id: UUID) throws -> InputDiagnostics {
+    static func withSimulatorControl<T>(_ id: UUID, _ body: (Device) throws -> T) throws -> T {
         try locked("agent-\(id.uuidString)", wait: false) {
             try locked("manual-\(id.uuidString)", wait: false) {
                 let session = try load(id)
                 guard session.startup == .submitted, session.preboot == nil,
                       let member = session.members.first(where: { $0.platform == .simulator }),
-                      let device = Devices.inventory().devices.first(where: member.matches),
-                      device.isReady, Devices.diagnose(device).canRecoverDisplay else {
+                      let device = Devices.inventory().devices.first(where: member.matches), device.isReady else {
                     throw DeviceError("No stalled, unlocked iOS display in this session.")
                 }
-                try SimulatorScreen.recover(device)
-                let result = Devices.diagnose(device)
-                guard result.ready else { throw DeviceError(result.summary) }
-                return result
+                return try body(device)
             }
         }
+    }
+
+    public static func recoverDisplay(_ id: UUID) throws -> InputDiagnostics {
+        try withSimulatorControl(id) { try recoverDisplay(on: $0) }
+    }
+
+    static func recoverDisplay(on device: Device, beforeLock: () throws -> Void = {}) throws -> InputDiagnostics {
+        guard Devices.diagnose(device).canRecoverDisplay else {
+            throw DeviceError("No stalled, unlocked iOS display in this session.")
+        }
+        try SimulatorScreen.recover(device, beforeLock: beforeLock)
+        let result = Devices.diagnose(device)
+        guard result.ready else { throw DeviceError(result.summary) }
+        return result
     }
 
     public static func waitUntilReady(_ id: UUID, isCancelled: () -> Bool = { false }) throws -> DeviceSession {

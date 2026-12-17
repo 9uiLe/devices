@@ -25,4 +25,70 @@ struct SimulatorScreenTests {
             #expect(throws: DeviceError.self) { try SimulatorScreen.parse(output) }
         }
     }
+
+    @Test func homeOnlyWakesAConfirmedBlankLockScreen() throws {
+        for initial in [SimulatorScreen.locked, .lockedAndBlanked] {
+            var homePresses = 0
+            try SimulatorScreen.wakeForUnlock(
+                read: { homePresses == 0 ? initial : .locked },
+                canReuse: { true },
+                pressHome: { homePresses += 1 }
+            )
+            #expect(homePresses == (initial == .lockedAndBlanked ? 1 : 0))
+        }
+    }
+
+    @Test func wakeRejectsUnconfirmedLockState() {
+        for screen in [SimulatorScreen.awake, .unlockedButBlanked, .transitioning] {
+            #expect(throws: DeviceError.self) {
+                try SimulatorScreen.wakeForUnlock(
+                    read: { screen },
+                    canReuse: { true },
+                    pressHome: { Issue.record("Home must only be sent to a blank lock screen.") }
+                )
+            }
+        }
+    }
+
+    @Test func wakeRequiresConfirmedDisplayOnBeforeReturning() {
+        var homePresses = 0
+        #expect(throws: DeviceError.self) {
+            try SimulatorScreen.wakeForUnlock(
+                read: { homePresses == 0 ? .lockedAndBlanked : .locked },
+                canReuse: { true },
+                pressHome: { homePresses += 1 },
+                timeout: .zero
+            )
+        }
+        #expect(homePresses == 1)
+    }
+
+    @Test func wakeRejectsAConnectionThatChangedDuringTheStateProbe() {
+        var current = true
+        #expect(throws: DeviceError.self) {
+            try SimulatorScreen.wakeForUnlock(
+                read: {
+                    current = false
+                    return .lockedAndBlanked
+                },
+                canReuse: { current },
+                pressHome: { Issue.record("Home must not be sent after the input connection changes.") }
+            )
+        }
+    }
+
+    @Test func wakeRejectsCancellationDuringTheStateProbe() async {
+        await Task {
+            #expect(throws: CancellationError.self) {
+                try SimulatorScreen.wakeForUnlock(
+                    read: {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        return .lockedAndBlanked
+                    },
+                    canReuse: { true },
+                    pressHome: { Issue.record("Home must not be sent after cancellation.") }
+                )
+            }
+        }.value
+    }
 }

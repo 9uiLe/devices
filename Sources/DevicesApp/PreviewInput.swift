@@ -1,3 +1,4 @@
+import AppKit
 import DevicesCore
 import Foundation
 
@@ -35,6 +36,16 @@ final class PreviewInput {
 
         let began = ProcessInfo.processInfo.systemUptime
 
+        var startsAtHomeIndicator: Bool {
+            let position = normalized(start)
+            return position.y >= 0.94 && (0.2...0.8).contains(position.x)
+        }
+
+        func requestsUnlock(endingAt end: Point) -> Bool {
+            let rise = start.y - end.y
+            return startsAtHomeIndicator && CGFloat(rise) >= target.height * 0.12 && rise > abs(end.x - start.x)
+        }
+
         func normalized(_ point: Point) -> CGPoint {
             CGPoint(x: CGFloat(point.x) / target.width, y: CGFloat(point.y) / target.height)
         }
@@ -70,14 +81,40 @@ final class PreviewInput {
 
     nonisolated static func forward(
         _ strokes: AsyncStream<Stroke>, to device: Device, androidRotation: Int?,
-        sessionID: UUID? = nil, report: @MainActor @Sendable (String) -> Void
+        sessionID: UUID? = nil, report: @escaping @MainActor @Sendable (String) -> Void
     ) async {
+        let unlock = SimulatorUnlockGuard(device: device, sessionID: sessionID)
+        let observer = unlock.map { monitor in Task { await monitor.watch(report: report) } }
+        let termination = observer.map { task in
+            NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                   object: nil, queue: nil) { _ in task.cancel() }
+        }
+        defer {
+            if let termination { NotificationCenter.default.removeObserver(termination) }
+            observer?.cancel()
+        }
         var cached = try? LiveTouch(device: device, androidRotation: androidRotation)
         for await stroke in strokes {
             guard !Task.isCancelled else { return }
             var last = stroke.start
             var contact: LiveTouch?
             do {
+                var moves = stroke.moves
+                if let unlock, unlock.isLocked, stroke.startsAtHomeIndicator {
+                    // Wait for direction before waking a sleeping phone. Preserve non-unlock gestures.
+                    var points = [Point]()
+                    for await point in moves { points.append(point) }
+                    try Task.checkCancellation()
+                    if let end = points.last, stroke.requestsUnlock(endingAt: end) {
+                        try unlock.unlock(from: CGPoint(x: last.x, y: last.y),
+                                          to: CGPoint(x: end.x, y: end.y), in: stroke.target)
+                        continue
+                    }
+                    moves = AsyncStream { writer in
+                        for point in points { writer.yield(point) }
+                        writer.finish()
+                    }
+                }
                 let lease = try sessionID.flatMap { try DeviceSessions.acquireManualInput($0) }
                 guard sessionID == nil || lease != nil else { continue }
                 defer { withExtendedLifetime(lease) {} }
@@ -88,7 +125,7 @@ final class PreviewInput {
                     cached = session
                 } catch {
                     let connectionError = error
-                    for await point in stroke.moves { last = point }
+                    for await point in moves { last = point }
                     guard !Task.isCancelled, sessionID.map(DeviceSessions.isE2ERunning) != true else { continue }
                     do {
                         if device.platform == .simulator {
@@ -111,7 +148,7 @@ final class PreviewInput {
                 try session.send(.down, x: last.x, y: last.y, in: stroke.target)
                 contact = session
                 defer { if let contact { try? contact.send(.up, x: last.x, y: last.y, in: stroke.target) } }
-                for await point in stroke.moves where point != last {
+                for await point in moves where point != last {
                     if Task.isCancelled || sessionID.map(DeviceSessions.isE2ERunning) == true { break }
                     last = point
                     try session.send(.move, x: point.x, y: point.y, in: stroke.target)
