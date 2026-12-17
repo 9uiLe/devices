@@ -15,6 +15,7 @@ Usage: devices <command>
                 [--full-hd] [--cold] [--name] <name> <device> [<device>]
   session preboot [--timeout seconds] <name> [simulator:auto|simulator:UDID]
   session cancel <session-id>
+  session recover-display <session-id>
   session list
   session <wait|renew|release|close> <session-id>
   session e2e <session-id> [--record <canvas.mp4>] -- <command> [args...]
@@ -48,6 +49,9 @@ Use avd:TEMPLATE@PORT to start an Android emulator with an isolated copy of the 
 A compatible Quick Boot snapshot loads by default. Add --cold to skip snapshot loading.
 Add --full-hd for 1080x1920 at 480 dpi. Both options require an avd: template.
 If an explicit device ID is assigned, start requests a separate instance. Use the returned member IDs.
+On iOS 27.0 build 24A434, a new conflict copy also limits wallpaper rendering after boot.
+Run session wait to confirm setup. Close stops this copy and removes the temporary setting.
+Use session recover-display only if diagnose reports unlocked=true and screenAwake=false.
 With --slim, start creates a dedicated iOS 27.0 simulator using the source device type.
 Use --keep to retain selected service groups. On iOS 27.0 build 24A434, slim reduces wallpaper
 prewarming by default. Add wallpaper to --keep to retain it. Close shuts down the dedicated simulator.

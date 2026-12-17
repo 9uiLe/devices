@@ -51,6 +51,13 @@ public final class LiveTouch {
         return client.pointSize
     }
 
+    func pressLockButton() throws {
+        guard case .simulator(let client, _, _) = connection, canReuse else {
+            throw DeviceError("Simulator input connection changed.")
+        }
+        try client.pressLockButton()
+    }
+
     public func send(_ phase: Phase, x: Int, y: Int, in size: CGSize) throws {
         guard x >= 0, y >= 0, CGFloat(x) < size.width, CGFloat(y) < size.height else {
             throw DeviceError("Invalid input coordinate.")
@@ -127,21 +134,27 @@ extension Devices {
         guard CGFloat(end.0) < size.width, CGFloat(end.1) < size.height else {
             throw DeviceError("Invalid input coordinate.")
         }
-        try touch.send(.down, x: start.0, y: start.1, in: size)
+        try touch.gesture(from: start, to: end, in: size)
+    }
+}
+
+extension LiveTouch {
+    func gesture(from start: (Int, Int), to end: (Int, Int), in size: CGSize) throws {
+        try send(.down, x: start.0, y: start.1, in: size)
         do {
             if start == end {
                 Thread.sleep(forTimeInterval: 0.04)
             } else {
                 for step in 1...15 {
                     Thread.sleep(forTimeInterval: 1.0 / 60)
-                    try touch.send(.move, x: start.0 + (end.0 - start.0) * step / 15,
-                                   y: start.1 + (end.1 - start.1) * step / 15, in: size)
+                    try send(.move, x: start.0 + (end.0 - start.0) * step / 15,
+                             y: start.1 + (end.1 - start.1) * step / 15, in: size)
                 }
             }
         } catch {
-            try? touch.send(.up, x: end.0, y: end.1, in: size)
+            try? send(.up, x: end.0, y: end.1, in: size)
             throw error
         }
-        try touch.send(.up, x: end.0, y: end.1, in: size)
+        try send(.up, x: end.0, y: end.1, in: size)
     }
 }

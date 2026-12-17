@@ -4,6 +4,16 @@ import DevicesVideo
 import Foundation
 import os
 
+private func startWatcher(_ command: String, _ id: UUID) throws {
+    let watcher = Process()
+    watcher.executableURL = Bundle.main.executableURL
+    watcher.arguments = ["session", command, id.uuidString]
+    watcher.standardInput = FileHandle.nullDevice
+    watcher.standardOutput = FileHandle.nullDevice
+    watcher.standardError = FileHandle.nullDevice
+    try watcher.run()
+}
+
 func runSession(_ arguments: [String]) throws {
     switch arguments.first {
     case "preboot":
@@ -22,13 +32,7 @@ func runSession(_ arguments: [String]) throws {
         try withPrebootSignals { signals in
             let session = try DeviceSessions.preboot(name: name, target: values.dropFirst().first ?? "simulator:auto",
                                                      timeout: timeout) { id in
-                let watcher = Process()
-                watcher.executableURL = Bundle.main.executableURL
-                watcher.arguments = ["session", "_watch-preboot", id.uuidString]
-                watcher.standardInput = FileHandle.nullDevice
-                watcher.standardOutput = FileHandle.nullDevice
-                watcher.standardError = FileHandle.nullDevice
-                try watcher.run()
+                try startWatcher("_watch-preboot", id)
             }
             if signals.withLock({ $0.received != nil }) {
                 _ = try DeviceSessions.cancelPreboot(session.id)
@@ -39,6 +43,9 @@ func runSession(_ arguments: [String]) throws {
     case "_watch-preboot" where arguments.count == 2:
         guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Invalid reservation.") }
         try DeviceSessions.supervisePreboot(id)
+    case "_watch-wallpaper" where arguments.count == 2:
+        guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Invalid session.") }
+        try DeviceSessions.finishWallpaperSetup(id)
     case "start":
         var values = arguments.dropFirst()
         var slim = false
@@ -89,11 +96,18 @@ func runSession(_ arguments: [String]) throws {
             name: name, targets: targets, slimKeeping: slim ? keeping ?? [] : nil,
             androidFullHD: androidFullHD, androidCold: androidCold
         )
+        if session.startup == .submitted, session.slim?.wallpaperSetupPending == true {
+            do { try startWatcher("_watch-wallpaper", session.id) }
+            catch { try DeviceSessions.finishWallpaperSetup(session.id) }
+        }
         try printJSON(session)
         if case .failed(let errors) = session.startup { throw CLIError(message: errors.joined(separator: "\n")) }
     case "list" where arguments.count == 1:
         try DeviceSessions.reapExpiredPreboots()
         try printJSON(DeviceSessions.list())
+    case "recover-display" where arguments.count == 2:
+        guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Provide a session ID.") }
+        try printJSON(DeviceSessions.recoverDisplay(id))
     case "wait" where arguments.count == 2:
         guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Provide a session ID.") }
         if try DeviceSessions.load(id).preboot != nil {

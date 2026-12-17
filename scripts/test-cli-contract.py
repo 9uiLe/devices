@@ -413,7 +413,7 @@ while [ ! -f finish ]; do sleep 0.05; done
                 self.assertFalse(started.exists())
                 self.assertFalse(self.session_record(other).get("hasE2ECommand"))
                 self.assertEqual(self.cli("session", "exec", other, "--", "/usr/bin/true").returncode, 0)
-                for verb in ("release", "close"):
+                for verb in ("release", "close", "recover-display"):
                     self.rejected("session", verb, target, reason="active command")
                 self.rejected("session", "exec", target, "--", "/usr/bin/true", reason="active command")
                 fcntl.flock(manual, fcntl.LOCK_UN)
@@ -480,6 +480,29 @@ while [ ! -f finish ]; do sleep 0.05; done
                 self.output("session", "release", target)
             finally:
                 self.stop_session_command(process)
+
+    def test_wallpaper_setup_requires_a_new_dedicated_simulator(self):
+        simulator = "simulator:" + str(uuid4()).upper()
+        session_id = self.saved_session(members=[{"id": simulator, "name": "Existing iPhone"}])
+        path = self.sessions / f"{session_id}.json"
+        session = json.loads(path.read_text())
+        self.assertEqual(self.cli("session", "_watch-wallpaper", session_id).returncode, 0)
+        self.assertEqual(json.loads(path.read_text()), session)
+        session["slim"] = {
+            "simulatorID": simulator, "wallpaperSetupPending": True,
+            "keeping": ["siri", "spotlight", "health", "home", "weather", "news"],
+        }
+        path.write_text(json.dumps(session))
+        for command in ("_watch-wallpaper", "wait"):
+            self.rejected("session", command, session_id, reason="does not own simulator")
+        self.assertEqual(json.loads(path.read_text()), session)
+
+    def test_display_recovery_does_not_interrupt_a_gesture_or_target_android(self):
+        session_id = self.saved_session()
+        self.rejected("session", "recover-display", session_id, reason="No stalled")
+        with (self.sessions / f"manual-{session_id}.lock").open("w") as manual:
+            fcntl.flock(manual, fcntl.LOCK_SH)
+            self.rejected("session", "recover-display", session_id, reason="active command")
 
     def test_slim_close_rejects_a_simulator_not_owned_by_the_session(self):
         session_id = self.saved_session()

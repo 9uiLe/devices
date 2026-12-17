@@ -173,25 +173,48 @@ typedef void *(*MouseMessage)(const CGPoint *, const CGPoint *, NSInteger, NSInt
 {
     @try {
         // A held contact uses repeated left-button downs until the final up.
-        void *message = _message(&point, NULL, 0x32, lifted ? 2 : 1, 0, size);
-        if (!message) { return NO; }
-        dispatch_semaphore_t sent = dispatch_semaphore_create(0);
-        __block NSError *failure;
-        [_client sendWithMessage:message freeWhenDone:YES
-                 completionQueue:dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0)
-                      completion:^(NSError *result) {
-            failure = result;
-            dispatch_semaphore_signal(sent);
-        }];
-        if (dispatch_semaphore_wait(sent, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) {
-            [SimulatorDisplayCapture failedWithMessage:@"Simulator touch timed out." error:error];
-            return NO;
-        }
-        if (failure && error) { *error = failure; }
-        return failure == nil;
+        return [self sendMessage:_message(&point, NULL, 0x32, lifted ? 2 : 1, 0, size) error:error];
     } @catch (NSException *exception) {
         [SimulatorDisplayCapture failedWithMessage:exception.reason ?: @"Simulator touch failed." error:error];
         return NO;
     }
+}
+
+- (BOOL)pressLockButtonWithError:(NSError **)error
+{
+    @try {
+        void *(*button)(int, int, int) = dlsym(RTLD_DEFAULT, "IndigoHIDMessageForButton");
+        if (!button) {
+            [SimulatorDisplayCapture failedWithMessage:@"Simulator lock button unavailable." error:error];
+            return NO;
+        }
+        // SimulatorKit lock button, down/up, HID button event.
+        BOOL pressed = [self sendMessage:button(1, 1, 0x33) error:error];
+        [NSThread sleepForTimeInterval:0.08];
+        BOOL released = [self sendMessage:button(1, 2, 0x33) error:pressed ? error : NULL];
+        return pressed && released;
+    } @catch (NSException *exception) {
+        [SimulatorDisplayCapture failedWithMessage:exception.reason ?: @"Simulator lock button failed." error:error];
+        return NO;
+    }
+}
+
+- (BOOL)sendMessage:(void *)message error:(NSError **)error
+{
+    if (!message) { return NO; }
+    dispatch_semaphore_t sent = dispatch_semaphore_create(0);
+    __block NSError *failure;
+    [_client sendWithMessage:message freeWhenDone:YES
+             completionQueue:dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0)
+                  completion:^(NSError *result) {
+        failure = result;
+        dispatch_semaphore_signal(sent);
+    }];
+    if (dispatch_semaphore_wait(sent, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) {
+        [SimulatorDisplayCapture failedWithMessage:@"Simulator touch timed out." error:error];
+        return NO;
+    }
+    if (failure && error) { *error = failure; }
+    return failure == nil;
 }
 @end

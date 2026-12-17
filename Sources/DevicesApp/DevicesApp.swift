@@ -316,7 +316,7 @@ private struct DeviceWorkspace: View {
     @GestureState private var touching = false
     @State private var failure: String?
     @State private var showError = false
-    @State private var diagnostics = ""
+    @State private var diagnostics: InputDiagnostics?
     @State private var showsDiagnostics = false
 
     private var recording: WorkspaceRecordings.State? { recordings.active[device.id] }
@@ -359,10 +359,13 @@ private struct DeviceWorkspace: View {
             } message: {
                 Text(failure ?? "")
             }
-            .alert("入力の診断", isPresented: $showsDiagnostics) {
+            .alert("入力の診断", isPresented: $showsDiagnostics, presenting: diagnostics) { result in
+                if result.canRecoverDisplay {
+                    Button("画面を復旧") { recoverDisplay() }
+                }
                 Button("閉じる", role: .cancel) {}
-            } message: {
-                Text(diagnostics)
+            } message: { result in
+                Text(result.summary)
             }
     }
 
@@ -732,9 +735,22 @@ private struct DeviceWorkspace: View {
         guard !busy, !DeviceSessions.isE2ERunning(sessionID) else { return }
         busy = true
         Task {
-            diagnostics = await Task.detached { Devices.diagnose(device).summary }.value
+            diagnostics = await Task.detached { Devices.diagnose(device) }.value
             busy = false
             if !DeviceSessions.isE2ERunning(sessionID) { showsDiagnostics = true }
+        }
+    }
+
+    private func recoverDisplay() {
+        guard !busy, !isE2ELocked else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await Task.detached { try DeviceSessions.recoverDisplay(sessionID) }.value
+            } catch {
+                present(error.localizedDescription)
+            }
         }
     }
 
