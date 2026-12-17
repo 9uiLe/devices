@@ -40,7 +40,7 @@ public final class SimulatorUnlockGuard: Sendable {
             try SimulatorScreen.wakeForUnlock(current, input: input)
             try Task.checkCancellation()
             guard isLocked, input.canReuse else { return }
-            try input.gesture(from: (Int(start.x), Int(start.y)), to: (Int(end.x), Int(end.y)), in: size)
+            try input.gesture(from: (Int(start.x), Int(start.y)), to: (Int(end.x), Int(end.y)), in: size, swipe: .unlock)
         }
     }
 
@@ -108,10 +108,11 @@ public final class SimulatorUnlockGuard: Sendable {
             cycle.withLock { if $0 == .checking(id) || $0 == .recovering(id) { $0 = .idle } }
         }
         guard (try? SimulatorScreen.read(device)) == .unlockedButBlanked else { return }
+        let blankSince = ContinuousClock.now
         do {
             try DeviceSessions.withSimulatorControl(sessionID) { current in
                 guard current.id == device.id else { return }
-                _ = try DeviceSessions.recoverDisplay(on: current) {
+                _ = try DeviceSessions.recoverDisplay(on: current, blankSince: blankSince) {
                     // Recheck after the probes, just before sending HID. Ignore our own lock/unlock.
                     try cycle.withLock {
                         guard $0 == .checking(id) else { throw CancellationError() }

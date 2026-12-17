@@ -38,6 +38,23 @@ struct SimulatorScreenTests {
         }
     }
 
+    @Test func aNewBlankRestartsWakeConfirmation() {
+        var wake = SimulatorScreen.WakeConfirmation()
+        let start = ContinuousClock.now
+        let observations = [(true, 0), (false, 150), (true, 250), (true, 449), (true, 450)]
+        let confirmed = observations.map { lit, elapsed in
+            wake.confirmed(lit: lit, at: start + .milliseconds(elapsed))
+        }
+        #expect(confirmed == [false, false, false, false, true])
+    }
+
+    @Test func automaticRecoveryCountsProbeTimeButManualRecoveryWaitsInFull() {
+        let now = ContinuousClock.now
+        #expect(SimulatorScreen.remainingBlankWait(since: nil, now: now) == .seconds(1))
+        #expect(SimulatorScreen.remainingBlankWait(since: now - .milliseconds(650), now: now) == .milliseconds(350))
+        #expect(SimulatorScreen.remainingBlankWait(since: now - .seconds(2), now: now) == .zero)
+    }
+
     @Test func wakeRejectsUnconfirmedLockState() {
         for screen in [SimulatorScreen.awake, .unlockedButBlanked, .transitioning] {
             #expect(throws: DeviceError.self) {
@@ -78,7 +95,7 @@ struct SimulatorScreenTests {
     }
 
     @Test func wakeRejectsCancellationDuringTheStateProbe() async {
-        await Task {
+        _ = await Task {
             #expect(throws: CancellationError.self) {
                 try SimulatorScreen.wakeForUnlock(
                     read: {

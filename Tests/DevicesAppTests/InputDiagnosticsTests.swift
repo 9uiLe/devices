@@ -11,6 +11,45 @@ struct InputDiagnosticsTests {
         #expect(InputDiagnostics.simulatorServices(system + "\n345 0 com.apple.backboardd").values.allSatisfy { $0 })
     }
 
+    @Test func simulatorReportsSuccessfulChecksAfterAProbeFails() {
+        let report = InputDiagnostics.simulatorChecks(includeScreen: true) { probe in
+            switch probe {
+            case .services: return ["SpringBoard": true, "backboardd": false]
+            case .screen: throw DeviceError("Could not read screen state.")
+            case .hid: return ["hidConnected": true]
+            }
+        }
+
+        #expect(report.checks == ["SpringBoard": true, "backboardd": false, "hidConnected": true])
+        #expect(report.error == "Could not read screen state.")
+    }
+
+    @Test func simulatorReportsFirstFailedProbeInCheckOrder() {
+        let report = InputDiagnostics.simulatorChecks(includeScreen: true) { probe in
+            switch probe {
+            case .services: throw DeviceError("Could not read services.")
+            case .screen: return ["unlocked": true, "screenAwake": true]
+            case .hid: throw DeviceError("Could not connect HID.")
+            }
+        }
+
+        #expect(report.checks == ["unlocked": true, "screenAwake": true, "hidConnected": false])
+        #expect(report.error == "Could not read services.")
+    }
+
+    @Test func otherSimulatorRuntimesOmitScreenChecks() {
+        let report = InputDiagnostics.simulatorChecks(includeScreen: false) { probe in
+            switch probe {
+            case .services: return ["SpringBoard": true, "backboardd": true]
+            case .screen: throw DeviceError("Screen probe is unavailable.")
+            case .hid: return ["hidConnected": true]
+            }
+        }
+
+        #expect(report.checks == ["SpringBoard": true, "backboardd": true, "hidConnected": true])
+        #expect(report.error == nil)
+    }
+
     @Test func displayRecoveryRequiresAWorkingInputRouteAndAnUnlockedBlankScreen() {
         var checks = ["booted": true, "SpringBoard": true, "backboardd": true, "hidConnected": true,
                       "unlocked": true, "screenAwake": false]

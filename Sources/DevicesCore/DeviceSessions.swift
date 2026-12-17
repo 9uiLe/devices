@@ -427,11 +427,13 @@ public enum DeviceSessions {
         try withSimulatorControl(id) { try recoverDisplay(on: $0) }
     }
 
-    static func recoverDisplay(on device: Device, beforeLock: () throws -> Void = {}) throws -> InputDiagnostics {
+    static func recoverDisplay(
+        on device: Device, blankSince: ContinuousClock.Instant? = nil, beforeLock: () throws -> Void = {}
+    ) throws -> InputDiagnostics {
         guard Devices.diagnose(device).canRecoverDisplay else {
             throw DeviceError("No stalled, unlocked iOS display in this session.")
         }
-        try SimulatorScreen.recover(device, beforeLock: beforeLock)
+        try SimulatorScreen.recover(device, blankSince: blankSince, beforeLock: beforeLock)
         let result = Devices.diagnose(device)
         guard result.ready else { throw DeviceError(result.summary) }
         return result
