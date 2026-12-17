@@ -13,7 +13,7 @@ Usage: devices <command>
   shutdown <device>
   session start [--slim [--keep siri,spotlight,health,home,weather,news,wallpaper]]
                 [--full-hd] [--cold] [--name] <name> <device> [<device>]
-  session preboot [--timeout seconds] <name> [simulator:auto|simulator:UDID]
+  session preboot [--timeout seconds] [--launch bundle-id] <name> [simulator:auto|simulator:UDID]
   session cancel <session-id>
   session recover-display <session-id>
   session list
@@ -42,6 +42,7 @@ Use the device ID from 'devices list'. Apple coordinates are in points.
 Android coordinates are in pixels. Quote text, labels and URLs in your shell.
 Each session accepts one iOS simulator, one Android emulator, or one of each.
 Preboot reserves one stopped, unassigned iOS simulator. Run session wait to use it, or cancel to stop it.
+With --launch, preboot opens an installed app before wait, even if the reservation is later cancelled.
 Unused preboots stop after 30 seconds by default (1 to 60 seconds).
 Use simulator:auto to reuse an unassigned managed simulator, preferring a booted one.
 It never creates a simulator and cannot be combined with --slim.

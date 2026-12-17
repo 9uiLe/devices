@@ -219,12 +219,16 @@ public enum Devices {
         }
     }
 
-    public static func launch(_ device: Device, bundleID: String) throws {
+    static func validateBundleID(_ bundleID: String) throws {
         let identifierCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-_")
         guard !bundleID.isEmpty, !bundleID.hasPrefix("-"),
               bundleID.unicodeScalars.allSatisfy(identifierCharacters.contains) else {
             throw DeviceError("Enter an application bundle identifier or Android package name.")
         }
+    }
+
+    public static func launch(_ device: Device, bundleID: String) throws {
+        try validateBundleID(bundleID)
         switch device.platform {
         case .simulator:
             try xcrun(["simctl", "launch", device.identifier, bundleID])

@@ -4,6 +4,7 @@ import Foundation
 extension DeviceSession {
     public struct Preboot: Codable, Equatable, Sendable {
         public let expiresAt: Date
+        public let launchBundleID: String?
         public internal(set) var ready = false
         var boot: SimulatorBoot?
     }
