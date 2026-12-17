@@ -148,16 +148,19 @@ extension Devices {
 }
 
 extension LiveTouch {
-    func gesture(from start: (Int, Int), to end: (Int, Int), in size: CGSize) throws {
+    enum Swipe: Int { case standard = 15, unlock = 9 }
+
+    func gesture(from start: (Int, Int), to end: (Int, Int), in size: CGSize, swipe: Swipe = .standard) throws {
         try send(.down, x: start.0, y: start.1, in: size)
         do {
             if start == end {
                 Thread.sleep(forTimeInterval: 0.04)
             } else {
-                for step in 1...15 {
+                let steps = swipe.rawValue
+                for step in 1...steps {
                     Thread.sleep(forTimeInterval: 1.0 / 60)
-                    try send(.move, x: start.0 + (end.0 - start.0) * step / 15,
-                             y: start.1 + (end.1 - start.1) * step / 15, in: size)
+                    try send(.move, x: start.0 + (end.0 - start.0) * step / steps,
+                             y: start.1 + (end.1 - start.1) * step / steps, in: size)
                 }
             }
         } catch {

@@ -54,23 +54,44 @@ enum SimulatorScreen: Equatable {
         guard try readLockedState() == .lockedAndBlanked else { return }
         try pressHome()
         let deadline = ContinuousClock.now + timeout
-        var previouslyLit = false
+        var wake = WakeConfirmation()
         repeat {
             let lit = try readLockedState() == .locked
-            if lit && previouslyLit { return }
-            previouslyLit = lit
-            guard ContinuousClock.now < deadline else { break }
-            Thread.sleep(forTimeInterval: 0.2)
+            let now = ContinuousClock.now
+            if wake.confirmed(lit: lit, at: now) { return }
+            guard now < deadline else { break }
+            Thread.sleep(forTimeInterval: lit ? 0.04 : 0.2)
         } while ContinuousClock.now < deadline
         throw DeviceError("Could not confirm the wake transition.")
     }
 
-    static func recover(_ device: Device, beforeLock: () throws -> Void = {}) throws {
+    struct WakeConfirmation {
+        private var firstLit: ContinuousClock.Instant?
+
+        mutating func confirmed(lit: Bool, at now: ContinuousClock.Instant) -> Bool {
+            guard lit else {
+                firstLit = nil
+                return false
+            }
+            if let firstLit { return now - firstLit >= .milliseconds(200) }
+            firstLit = now
+            return false
+        }
+    }
+
+    static func remainingBlankWait(since firstBlank: ContinuousClock.Instant?, now: ContinuousClock.Instant) -> Duration {
+        max(.zero, .seconds(1) - (now - (firstBlank ?? now)))
+    }
+
+    static func recover(
+        _ device: Device, blankSince: ContinuousClock.Instant? = nil, beforeLock: () throws -> Void = {}
+    ) throws {
         let input = try LiveTouch(device: device)
         guard let size = input.simulatorPointSize else { throw DeviceError("Missing simulator screen size.") }
         // Normal unlock can briefly report a blank screen. Never toggle a healthy or deliberately locked device.
         guard try read(device) == .unlockedButBlanked else { throw DeviceError("The screen is not stalled after unlock.") }
-        Thread.sleep(forTimeInterval: 1)
+        let remaining = remainingBlankWait(since: blankSince, now: .now)
+        if remaining > .zero { Thread.sleep(forTimeInterval: remaining / .seconds(1)) }
         guard try read(device) == .unlockedButBlanked else { throw DeviceError("The simulator screen state changed.") }
         func awaitState(_ target: Self, failure: String) throws {
             let deadline = ContinuousClock.now + .seconds(6)
@@ -93,7 +114,7 @@ enum SimulatorScreen: Equatable {
         defer { capture.close() }
         let x = Int(size.width / 2)
         frames.withLock { $0 = 0 }
-        try input.gesture(from: (x, Int(size.height) - 1), to: (x, Int(size.height * 0.24)), in: size)
+        try input.gesture(from: (x, Int(size.height) - 1), to: (x, Int(size.height * 0.24)), in: size, swipe: .unlock)
         let deadline = ContinuousClock.now + .seconds(5)
         repeat {
             if try read(device) == .awake, frames.withLock({ $0 > 1 }) { return }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Non-mutating readiness checks. Only a test assertion can confirm the app handled a gesture.
 public struct InputDiagnostics: Encodable, Sendable {
@@ -34,6 +35,51 @@ public struct InputDiagnostics: Encodable, Sendable {
         })
         return ["SpringBoard": running.contains("com.apple.SpringBoard"),
                 "backboardd": running.contains("com.apple.backboardd")]
+    }
+
+    enum SimulatorProbe: CaseIterable, Sendable {
+        case services, screen, hid
+
+        func run(on device: Device) throws -> [String: Bool] {
+            switch self {
+            case .services:
+                let data = try RustCore.call(.probe(executable: "/usr/bin/xcrun", arguments: [
+                    "simctl", "spawn", device.identifier, "launchctl", "list",
+                ]))
+                return InputDiagnostics.simulatorServices(String(decoding: data, as: UTF8.self))
+            case .screen:
+                let screen = try SimulatorScreen.read(device)
+                return ["unlocked": screen == .awake || screen == .unlockedButBlanked,
+                        "screenAwake": screen == .awake || screen == .locked]
+            case .hid:
+                _ = try LiveTouch(device: device)
+                return ["hidConnected": true]
+            }
+        }
+    }
+
+    static func simulatorChecks(
+        includeScreen: Bool, run: @Sendable (SimulatorProbe) throws -> [String: Bool]
+    ) -> (checks: [String: Bool], error: String?) {
+        let probes = SimulatorProbe.allCases.filter { includeScreen || $0 != .screen }
+        let outcomes = OSAllocatedUnfairLock(initialState: [SimulatorProbe: Result<[String: Bool], any Error>]())
+        DispatchQueue.concurrentPerform(iterations: probes.count) { index in
+            let probe = probes[index]
+            let outcome = Result { try run(probe) }
+            outcomes.withLock { $0[probe] = outcome }
+        }
+        let completed = outcomes.withLock { $0 }
+        var checks = ["hidConnected": false]
+        var firstError: String?
+        for probe in probes {
+            switch completed[probe]! {
+            case .success(let values):
+                checks.merge(values) { _, new in new }
+            case .failure(let error):
+                if firstError == nil { firstError = error.localizedDescription }
+            }
+        }
+        return (checks, firstError)
     }
 
     static func androidServices(_ output: String) -> [String: Bool] {
@@ -72,18 +118,11 @@ extension Devices {
             switch device.platform {
             case .simulator:
                 runtime = simulatorRuntime(device)
-                let data = try RustCore.call(.probe(executable: "/usr/bin/xcrun", arguments: [
-                    "simctl", "spawn", device.identifier, "launchctl", "list",
-                ]))
-                checks.merge(InputDiagnostics.simulatorServices(String(decoding: data, as: UTF8.self))) { _, new in new }
-                if runtime == SimulatorSlim.runtime {
-                    let screen = try SimulatorScreen.read(device)
-                    checks["unlocked"] = screen == .awake || screen == .unlockedButBlanked
-                    checks["screenAwake"] = screen == .awake || screen == .locked
+                let report = InputDiagnostics.simulatorChecks(includeScreen: runtime == SimulatorSlim.runtime) {
+                    try $0.run(on: device)
                 }
-                checks["hidConnected"] = false
-                _ = try LiveTouch(device: device)
-                checks["hidConnected"] = true
+                checks.merge(report.checks) { _, new in new }
+                return result(report.error)
             case .android:
                 guard let adb = androidExecutable else { throw DeviceError("adb was not found.") }
                 let data = try RustCore.call(.probe(executable: adb.path, arguments: [
