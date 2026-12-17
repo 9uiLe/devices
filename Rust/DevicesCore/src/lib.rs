@@ -23,6 +23,13 @@ enum Request {
         executable: String,
         arguments: Vec<String>,
     },
+    Prelaunch {
+        identifier: String,
+        #[serde(rename = "bundleID")]
+        bundle_id: String,
+        #[serde(rename = "timeoutMS")]
+        timeout_ms: u64,
+    },
     Spawn {
         executable: String,
         arguments: Vec<String>,
@@ -463,6 +470,18 @@ fn dispatch(request: &[u8]) -> Result<Vec<u8>> {
             command(&executable, &arguments),
             "Input probe",
             Duration::from_secs(5),
+        ),
+        Request::Prelaunch {
+            identifier,
+            bundle_id,
+            timeout_ms,
+        } => deadline::run_with_timeout(
+            command(
+                "/usr/bin/xcrun",
+                &args(&["simctl", "launch", &identifier, &bundle_id]),
+            ),
+            "Preboot app launch",
+            Duration::from_millis(timeout_ms),
         ),
         Request::Spawn {
             executable,

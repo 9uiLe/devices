@@ -62,6 +62,39 @@ class DeviceCLIContract(unittest.TestCase):
         self.rejected("session", "cancel", active, reason="no pending preboot")
         self.assertEqual(self.output("session", "list")[0]["id"], active)
 
+    def test_preboot_launch_requires_one_valid_identifier_before_reserving(self):
+        for options in [
+            ["--launch"], ["--launch", "--timeout", "30", "Test"],
+            ["--launch", "com.example.one", "--launch", "com.example.two", "Test"],
+            ["--timeout", "10", "--timeout", "20", "Test"],
+        ]:
+            self.rejected("session", "preboot", *options, reason="Usage:")
+        for bundle in ["", "-unsafe", "not an id", "com.example/App"]:
+            self.rejected("session", "preboot", "--launch", bundle, "Test", reason="bundle identifier")
+        for options in [
+            ["--launch", "com.example.app", "--timeout", "10"],
+            ["--timeout", "10", "--launch", "com.example.app"],
+        ]:
+            self.rejected("session", "preboot", *options, "Test", "android:auto", reason="No unassigned stopped")
+        self.assertEqual(self.output("session", "list"), [])
+
+    def test_failed_prelaunch_reports_error_and_releases_only_its_reservation(self):
+        active = self.saved_session()
+        device_id = str(uuid4()).upper()
+        session = self.saved_session(members=[{"id": f"simulator:{device_id}", "name": "Test"}])
+        path = self.sessions / (session + ".json")
+        data = json.loads(path.read_text())
+        data["preboot"] = {
+            "expiresAt": time.time() - 978307200 + 60, "ready": False,
+            "launchBundleID": "com.example.missing",
+            "boot": {"identifier": device_id, "pid": os.getpid(), "started": 0},
+        }
+        data["startup"] = {"failed": {"_0": ["Could not launch com.example.missing during preboot."]}}
+        path.write_text(json.dumps(data))
+        self.rejected("session", "wait", session, reason="Could not launch com.example.missing")
+        self.assertIn("closedAt", json.loads(path.read_text()))
+        self.assertEqual([s["id"] for s in self.output("session", "list")], [active])
+
     def test_pending_reservation_requires_wait_and_recovers_after_expiry(self):
         session = self.saved_session(members=[{"id": "simulator:" + str(uuid4()), "name": "Test"}])
         path = self.sessions / (session + ".json")

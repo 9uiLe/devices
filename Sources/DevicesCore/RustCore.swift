@@ -56,6 +56,7 @@ public struct OperationReceipt: Codable, Sendable {
 enum RustCore {
     enum Request: Encodable {
         case probe(executable: String, arguments: [String])
+        case prelaunch(identifier: String, bundleID: String, timeoutMS: UInt64)
         case run(executable: String, arguments: [String])
         case spawn(executable: String, arguments: [String], log: String, avdHome: String?)
         case inventory(adb: String?, simulators: Set<String>, emulators: [String: ManagedDevices.AndroidInstance], reuseAndroidReadiness: Bool)

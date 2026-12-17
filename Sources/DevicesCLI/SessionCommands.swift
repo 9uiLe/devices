@@ -18,20 +18,28 @@ func runSession(_ arguments: [String]) throws {
     switch arguments.first {
     case "preboot":
         var values = arguments.dropFirst()
-        var timeout = 30
-        if values.first == "--timeout" {
-            guard let raw = values.dropFirst().first, let seconds = Int(raw) else {
-                throw CLIError(message: "Provide a preboot timeout in seconds.")
+        var timeout: Int?
+        var launch: String?
+        let usage = "Usage: devices session preboot [--timeout seconds] [--launch bundle-id] <name> [simulator:auto|simulator:UDID]"
+        while let option = values.first, option.hasPrefix("--") {
+            guard let value = values.dropFirst().first, !value.hasPrefix("--") else { throw CLIError(message: usage) }
+            switch option {
+            case "--timeout" where timeout == nil:
+                guard let seconds = Int(value) else { throw CLIError(message: "Provide a preboot timeout in seconds.") }
+                timeout = seconds
+            case "--launch" where launch == nil:
+                launch = value
+            default:
+                throw CLIError(message: usage)
             }
-            timeout = seconds
             values = values.dropFirst(2)
         }
-        guard let name = values.first, !name.hasPrefix("--"), values.count <= 2 else {
-            throw CLIError(message: "Usage: devices session preboot [--timeout seconds] <name> [simulator:auto|simulator:UDID]")
+        guard let name = values.first, values.count <= 2, values.last?.hasPrefix("--") == false else {
+            throw CLIError(message: usage)
         }
         try withPrebootSignals { signals in
             let session = try DeviceSessions.preboot(name: name, target: values.dropFirst().first ?? "simulator:auto",
-                                                     timeout: timeout) { id in
+                                                     timeout: timeout ?? 30, launch: launch) { id in
                 try startWatcher("_watch-preboot", id)
             }
             if signals.withLock({ $0.received != nil }) {

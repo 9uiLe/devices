@@ -251,12 +251,13 @@ public enum DeviceSessions {
         }
     }
 
-    public static func preboot(name: String, target: String, timeout: Int,
+    public static func preboot(name: String, target: String, timeout: Int, launch: String? = nil,
                                supervise: (UUID) throws -> Void) throws -> DeviceSession {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, (1...60).contains(timeout) else {
             throw DeviceError("Preboot requires a name and a timeout of 1 to 60 seconds.")
         }
+        if let launch { try Devices.validateBundleID(launch) }
         try reapExpiredPreboots()
         let id = UUID()
         defer { notify_post(changeNotification) }
@@ -265,7 +266,8 @@ public enum DeviceSessions {
                 let claimed = Set(try list().flatMap { $0.members.map(\.id) })
                 let device = try prebootTarget(in: Devices.inventory(), target: target, excluding: claimed)
                 let now = Date.now
-                let preboot = DeviceSession.Preboot(expiresAt: now.addingTimeInterval(TimeInterval(timeout)))
+                let preboot = DeviceSession.Preboot(expiresAt: now.addingTimeInterval(TimeInterval(timeout)),
+                                                    launchBundleID: launch)
                 let session = DeviceSession(id: id, name: name, members: [GroupMember(device: device)],
                                             createdAt: now, leaseUntil: preboot.expiresAt, startup: .requesting,
                                             preboot: preboot, ownsAndroidAVD: nil, usesManagedDevices: true)
@@ -307,15 +309,12 @@ public enum DeviceSessions {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try Devices.xcrun(["simctl", "bootstatus", boot.identifier])
-                while let current = try load(id).preboot, current.expiresAt > .now {
-                    guard let device = Devices.inventory().devices.first(where: { boot.matches($0) }) else { return }
+                // bootstatus already waited for this boot. Do not scan unrelated devices on every probe.
+                while let current = try load(id).preboot, current.boot == boot, current.expiresAt > .now {
+                    let device = try Devices.operationTarget("simulator:" + boot.identifier)
+                    guard boot.matches(device) else { return }
                     if Devices.diagnose(device).ready {
-                        try locked("claims") {
-                            var session = try load(id)
-                            guard session.preboot?.boot == boot else { return }
-                            session.preboot?.ready = true
-                            try save(session)
-                        }
+                        try finishPreboot(id, device: device, boot: boot)
                         return
                     }
                     Thread.sleep(forTimeInterval: 0.25)
@@ -329,6 +328,39 @@ public enum DeviceSessions {
             guard try list().contains(where: { $0.id == id && $0.preboot != nil }) else { return }
         }
         try stopExpiredPreboot(id)
+    }
+
+    private static func finishPreboot(_ id: UUID, device: Device, boot: SimulatorBoot) throws {
+        // Serialize launch with cancellation and handoff, without blocking unrelated session claims.
+        try locked("agent-\(id.uuidString)") {
+            let reservation = try load(id)
+            guard let pending = reservation.preboot, !pending.ready, pending.boot == boot,
+                  reservation.startup == .submitted, case .iOS(let member) = reservation.assignment,
+                  member.id == device.id, boot.matches(device), pending.expiresAt > .now else { return }
+            var failure: String?
+            if let bundleID = pending.launchBundleID {
+                do {
+                    try ManagedDevices.require(device)
+                    try Devices.validateBundleID(bundleID)
+                    let remaining = min(10, pending.expiresAt.timeIntervalSinceNow)
+                    guard remaining > 0, boot.matches(device) else { return }
+                    _ = try RustCore.call(.prelaunch(identifier: boot.identifier, bundleID: bundleID,
+                                                     timeoutMS: UInt64(remaining * 1000)))
+                } catch {
+                    failure = "Could not launch \(bundleID) during preboot. \(error.localizedDescription)"
+                }
+            }
+            try locked("claims") {
+                var session = try load(id)
+                guard session.preboot == pending, pending.expiresAt > .now, boot.matches(device) else { return }
+                if let failure {
+                    session.startup = .failed([failure])
+                } else {
+                    session.preboot?.ready = true
+                }
+                try save(session)
+            }
+        }
     }
 
     // Recover overdue reservations if a supervisor was interrupted.
@@ -445,7 +477,10 @@ public enum DeviceSessions {
         var issue = ""
         while ContinuousClock.now < deadline {
             let session = try load(id)
-            if case .failed(let errors) = session.startup { throw DeviceError(errors.joined(separator: "\n")) }
+            if case .failed(let errors) = session.startup {
+                if session.preboot != nil { _ = try cancelPreboot(id) }
+                throw DeviceError(errors.joined(separator: "\n"))
+            }
             if isCancelled() {
                 if session.preboot != nil { _ = try cancelPreboot(id) }
                 throw CancellationError()
@@ -500,7 +535,8 @@ public enum DeviceSessions {
     }
 
     public static func closeSession(_ id: UUID) throws -> DeviceSession {
-        try closeSession(id, pendingOnly: false)
+        if try load(id).preboot != nil { return try cancelPreboot(id) }
+        return try closeSession(id, pendingOnly: false)
     }
 
     private static func closeSession(_ id: UUID, pendingOnly: Bool) throws -> DeviceSession {
