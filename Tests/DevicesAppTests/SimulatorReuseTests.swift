@@ -27,4 +27,33 @@ struct SimulatorReuseTests {
             try DeviceSessions.reusableSimulator(in: inventory, excluding: [assigned.id])
         }
     }
+
+    @Test func prebootReservesOnlyTheRequestedUnownedStoppedSimulator() throws {
+        let running = simulator("Booted")
+        let starting = simulator("Booting")
+        let claimed = simulator("Shutdown")
+        let free = simulator("Shutdown")
+        let other = simulator("Shutdown")
+        let android = Device(identifier: "emulator-5554", name: "AVD", platform: .android,
+                             state: "Shutdown", isReady: false)
+        let inventory = Inventory(devices: [android, running, starting, claimed, free, other], issues: [])
+        func reserve(_ id: String) throws -> Device {
+            try DeviceSessions.prebootTarget(in: inventory, target: id, excluding: [claimed.id])
+        }
+        #expect(try reserve("simulator:auto") == free)
+        #expect(try reserve(other.id) == other)
+        for device in [android, running, starting, claimed, simulator("Shutdown")] {
+            #expect(throws: DeviceError.self) { try reserve(device.id) }
+        }
+        #expect(throws: DeviceError.self) {
+            try DeviceSessions.prebootTarget(in: inventory, target: "simulator:auto",
+                                             excluding: [claimed.id, free.id, other.id])
+        }
+    }
+
+    @Test func aReusedPIDDoesNotAuthorizeShutdown() {
+        let simulator = simulator("Booted")
+        let stale = SimulatorBoot(identifier: simulator.identifier, pid: getpid(), started: 0)
+        #expect(!stale.matches(simulator))
+    }
 }

@@ -53,6 +53,46 @@ class DeviceCLIContract(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(reason, result.stderr)
 
+    def test_preboot_options_and_active_session_protection(self):
+        for value in ("0", "-1", "61"):
+            self.rejected("session", "preboot", "--timeout", value, "Test", reason="1 to 60")
+        self.rejected("session", "preboot", reason="Usage:")
+        self.rejected("session", "preboot", "Test", "android:auto", reason="No unassigned stopped")
+        active = self.saved_session()
+        self.rejected("session", "cancel", active, reason="no pending preboot")
+        self.assertEqual(self.output("session", "list")[0]["id"], active)
+
+    def test_pending_reservation_requires_wait_and_recovers_after_expiry(self):
+        session = self.saved_session(members=[{"id": "simulator:" + str(uuid4()), "name": "Test"}])
+        path = self.sessions / (session + ".json")
+        data = json.loads(path.read_text())
+        data["preboot"] = {"expiresAt": time.time() - 978307200 + 60, "ready": False}
+        data["startup"] = {"requesting": {}}
+        path.write_text(json.dumps(data))
+        self.rejected("session", "renew", session, reason="session wait")
+        for command in ("exec", "e2e"):
+            self.rejected("session", command, session, "--", "/usr/bin/true", reason="session wait")
+        data["preboot"]["expiresAt"] = 1
+        path.write_text(json.dumps(data))
+        with (self.sessions / f"agent-{session}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.output("session", "list")[0]["id"], session)
+        self.assertEqual(self.output("session", "list"), [])
+        self.assertIn("closedAt", json.loads(path.read_text()))
+
+    def test_cancel_after_restart_does_not_touch_the_replacement(self):
+        device_id = str(uuid4()).upper()
+        session = self.saved_session(members=[{"id": "simulator:" + device_id, "name": "Test"}])
+        path = self.sessions / (session + ".json")
+        data = json.loads(path.read_text())
+        data["preboot"] = {
+            "expiresAt": time.time() - 978307200 + 60, "ready": True,
+            "boot": {"identifier": device_id, "pid": os.getpid(), "started": 0},
+        }
+        path.write_text(json.dumps(data))
+        self.assertIn("closedAt", self.output("session", "cancel", session))
+        self.assertEqual(self.output("session", "list"), [])
+
     def fake_android_sdk(self):
         sdk = self.sessions.parent / "sdk"
         avd_home = self.sessions.parent / "source-avds"

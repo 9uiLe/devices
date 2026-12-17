@@ -192,7 +192,7 @@ private struct SessionSnapshot: Equatable, Identifiable, Sendable {
     var id: DeviceSession.ID { session.id }
 
     init?(_ session: DeviceSession) {
-        guard let assignment = session.assignment else { return nil }
+        guard session.preboot == nil, let assignment = session.assignment else { return nil }
         self.session = session
         self.assignment = assignment
         if session.hasE2ECommand == true {

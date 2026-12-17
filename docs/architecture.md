@@ -53,6 +53,8 @@ CoreSimulator は同じ IOSurface を更新します。[SimulatorFramePool](../S
 
 端末の起動は確保の保存後に行い、起動を待つ間も別の端末を確保できます。アプリは保存時のプロセス間通知で再読み込みし、期限切れや強制終了のように書き込みを伴わない変化は定期確認で拾います。 [セッションの保存と監視](../Sources/DevicesCore/DeviceSessions.swift)
 
+事前起動は通常の割り当てと同じロックで、未割り当ての停止端末だけを予約します。別プロセスが起動と入力診断を待ち、並行して期限を監視します。利用開始と停止はセッション単位で排他し、停止前には保存した UDID と `launchd_sim` の PID、プロセス開始時刻を再確認します。途中で再起動された端末は停止しません。監視が中断された場合は次の `session list`、iOS の `session start` または `session preboot` で期限切れの予約を回収します。[起動の識別](../Sources/DevicesCore/SimulatorPreboot.swift)
+
 ## Android セッションの分離
 
 [AndroidSessionAVD](../Sources/DevicesCore/AndroidSessionAVD.swift) はテンプレートのディスクと Quick Boot のメタデータをセッション ID ごとに複製します。同じ APFS ボリュームでは変更した部分だけが追加領域を使います。ボリュームが異なる場合などは通常のファイルコピーになるため、空き容量と待ち時間が必要です。ロック中のテンプレート、シンボリックリンク、外部の書き込み先を指定したディスクは拒否します。

@@ -14,6 +14,7 @@ public struct DeviceSession: Codable, Identifiable, Equatable, Sendable {
     public fileprivate(set) var hasAgentCommand: Bool?
     public fileprivate(set) var hasE2ECommand: Bool?
     public fileprivate(set) var slim: Slim?
+    public fileprivate(set) var preboot: Preboot?
     fileprivate let ownsAndroidAVD: Bool?
     fileprivate let usesManagedDevices: Bool?
 
@@ -144,6 +145,7 @@ public enum DeviceSessions {
         if (androidFullHD || androidCold) && !targets.contains(where: { $0.hasPrefix("avd:") }) {
             throw DeviceError("--full-hd and --cold require an avd: template.")
         }
+        if targets.contains(where: { $0.hasPrefix("simulator:") }) { try reapExpiredPreboots() }
         let inventory = targets.allSatisfy { $0.hasPrefix("avd:") }
             ? Inventory(devices: [], issues: []) : Devices.inventory()
         let id = UUID()
@@ -240,13 +242,148 @@ public enum DeviceSessions {
         }
     }
 
-    public static func waitUntilReady(_ id: UUID) throws -> DeviceSession {
+    public static func preboot(name: String, target: String, timeout: Int,
+                               supervise: (UUID) throws -> Void) throws -> DeviceSession {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, (1...60).contains(timeout) else {
+            throw DeviceError("Preboot requires a name and a timeout of 1 to 60 seconds.")
+        }
+        try reapExpiredPreboots()
+        let id = UUID()
+        defer { notify_post(changeNotification) }
+        return try locked("agent-\(id.uuidString)") {
+            let (device, reservation) = try locked("claims") {
+                let claimed = Set(try list().flatMap { $0.members.map(\.id) })
+                let device = try prebootTarget(in: Devices.inventory(), target: target, excluding: claimed)
+                let now = Date.now
+                let preboot = DeviceSession.Preboot(expiresAt: now.addingTimeInterval(TimeInterval(timeout)))
+                let session = DeviceSession(id: id, name: name, members: [GroupMember(device: device)],
+                                            createdAt: now, leaseUntil: preboot.expiresAt, startup: .requesting,
+                                            preboot: preboot, ownsAndroidAVD: nil, usesManagedDevices: true)
+                try save(session)
+                return (device, session)
+            }
+            var session = reservation
+            var booted = false
+            do {
+                // A concurrent external boot must fail this reservation, never be adopted.
+                try ManagedDevices.require(device)
+                try Devices.xcrun(["simctl", "boot", device.identifier])
+                booted = true
+                session.preboot?.boot = try SimulatorBoot.identify(device)
+                session.startup = .submitted
+                try locked("claims") { try save(session) }
+                guard session.leaseUntil.map({ $0 > .now }) == true else {
+                    throw DeviceError("The preboot reservation expired during startup.")
+                }
+                try supervise(id)
+                return session
+            } catch {
+                if booted {
+                    guard let boot = session.preboot?.boot else {
+                        _ = try markClosed(id)
+                        throw DeviceError("Could not verify ownership after boot. Check \(device.id) before stopping it. \(error.localizedDescription)")
+                    }
+                    try boot.shutdown(device)
+                }
+                _ = try markClosed(id)
+                throw error
+            }
+        }
+    }
+
+    // The CLI supervisor owns the deadline even if a readiness probe stalls.
+    public static func supervisePreboot(_ id: UUID) throws {
+        guard let pending = try load(id).preboot, let boot = pending.boot else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try Devices.xcrun(["simctl", "bootstatus", boot.identifier])
+                while let current = try load(id).preboot, current.expiresAt > .now {
+                    guard let device = Devices.inventory().devices.first(where: { boot.matches($0) }) else { return }
+                    if Devices.diagnose(device).ready {
+                        try locked("claims") {
+                            var session = try load(id)
+                            guard session.preboot?.boot == boot else { return }
+                            session.preboot?.ready = true
+                            try save(session)
+                        }
+                        return
+                    }
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+            } catch {
+                _ = try? cancelPreboot(id)
+            }
+        }
+        while pending.expiresAt > .now {
+            Thread.sleep(forTimeInterval: min(1, max(0, pending.expiresAt.timeIntervalSinceNow)))
+            guard try list().contains(where: { $0.id == id && $0.preboot != nil }) else { return }
+        }
+        try stopExpiredPreboot(id)
+    }
+
+    // Recover overdue reservations if a supervisor was interrupted.
+    public static func reapExpiredPreboots() throws {
+        for session in try list() {
+            if let pending = session.preboot, pending.expiresAt <= .now, session.hasAgentCommand != true {
+                try stopExpiredPreboot(session.id)
+            }
+        }
+    }
+
+    private static func stopExpiredPreboot(_ id: UUID) throws {
+        for attempt in 0...2 {
+            guard try list().contains(where: { $0.id == id && $0.preboot != nil }) else { return }
+            do {
+                _ = try cancelPreboot(id)
+                return
+            } catch {
+                if attempt == 2 { throw error }
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+        }
+    }
+
+    private static func activatePreboot(_ id: UUID) throws -> DeviceSession {
+        defer { notify_post(changeNotification) }
+        return try locked("agent-\(id.uuidString)") {
+            try locked("claims") {
+                var session = try load(id)
+                guard let pending = session.preboot else { return session }
+                guard pending.ready, pending.expiresAt > .now, case .iOS(let member) = session.assignment,
+                      let boot = pending.boot, boot.matches(try Devices.operationTarget(member.id)) else {
+                    throw DeviceError("The preboot reservation expired or the simulator restarted.")
+                }
+                session.preboot = nil
+                session.leaseUntil = .now.addingTimeInterval(leaseDuration)
+                try save(session)
+                return session
+            }
+        }
+    }
+
+    public static func cancelPreboot(_ id: UUID) throws -> DeviceSession {
+        guard try load(id).preboot != nil else { throw DeviceError("This session has no pending preboot.") }
+        return try closeSession(id, pendingOnly: true)
+    }
+
+    public static func waitUntilReady(_ id: UUID, isCancelled: () -> Bool = { false }) throws -> DeviceSession {
         let deadline = ContinuousClock.now + .seconds(180)
         var bootChecked: Set<Device.ID> = []
         var issue = ""
         while ContinuousClock.now < deadline {
             let session = try load(id)
             if case .failed(let errors) = session.startup { throw DeviceError(errors.joined(separator: "\n")) }
+            if isCancelled() {
+                if session.preboot != nil { _ = try cancelPreboot(id) }
+                throw CancellationError()
+            }
+            if let pending = session.preboot {
+                guard pending.expiresAt > .now else { throw DeviceError("The preboot reservation expired.") }
+                if pending.ready { return try activatePreboot(id) }
+                Thread.sleep(forTimeInterval: 0.1)
+                continue
+            }
             if session.startup == .submitted {
                 let inventory = Devices.inventory()
                 let ready = session.members.compactMap { member in
@@ -270,6 +407,7 @@ public enum DeviceSessions {
     public static func renew(_ id: UUID) throws -> DeviceSession {
         let renewed = try locked("claims") {
             var session = try load(id)
+            guard session.preboot == nil else { throw DeviceError("Run 'devices session wait' to use a preboot reservation.") }
             session.leaseUntil = .now.addingTimeInterval(leaseDuration)
             try save(session)
             return session
@@ -279,29 +417,43 @@ public enum DeviceSessions {
     }
 
     public static func release(_ id: UUID) throws -> DeviceSession {
+        if try load(id).preboot != nil { return try cancelPreboot(id) }
         let released = try locked("agent-\(id.uuidString)", wait: false) { try endLease(id) }
         notify_post(changeNotification)
         return released
     }
 
     public static func closeSession(_ id: UUID) throws -> DeviceSession {
-        let closed = try locked("agent-\(id.uuidString)", wait: false) {
+        try closeSession(id, pendingOnly: false)
+    }
+
+    private static func closeSession(_ id: UUID, pendingOnly: Bool) throws -> DeviceSession {
+        let closed = try locked("agent-\(id.uuidString)", wait: pendingOnly) {
             let session = try load(id)
-            guard session.ownsAndroidAVD == true || session.slim != nil || session.startup != .requesting ||
+            if pendingOnly && session.preboot == nil { throw DeviceError("This session has no pending preboot.") }
+            if let boot = session.preboot?.boot, case .iOS(let member) = session.assignment {
+                try boot.shutdown(Devices.parseDeviceID(member.id))
+            }
+            guard session.preboot != nil || session.ownsAndroidAVD == true || session.slim != nil || session.startup != .requesting ||
                     Date.now.timeIntervalSince(session.createdAt) >= leaseDuration else {
                 throw DeviceError("Wait for the startup request to finish before closing this session.")
             }
             try shutdownDedicatedDevices(session)
-            return try locked("claims") {
-                var session = try load(id)
-                session.leaseUntil = nil
-                session.closedAt = .now
-                try save(session)
-                return session
-            }
+            return try markClosed(id)
         }
         notify_post(changeNotification)
         return closed
+    }
+
+    private static func markClosed(_ id: UUID) throws -> DeviceSession {
+        try locked("claims") {
+            var session = try load(id)
+            session.leaseUntil = nil
+            session.closedAt = .now
+            session.preboot = nil
+            try save(session)
+            return session
+        }
     }
 
     private static func shutdownDedicatedDevices(_ session: DeviceSession) throws {
@@ -613,11 +765,15 @@ public extension Devices {
         }
     }
 
-    internal static func shutdownSimulator(_ identifier: String, state: String) throws {
+    internal static func shutdownSimulator(_ identifier: String, state: String, ownedBoot: SimulatorBoot? = nil) throws {
         guard state != "Shutdown" else { return }
         if state == "Booted", let id = UUID(uuidString: identifier) {
             let root = SimulatorFrames.metadata(id).deletingLastPathComponent()
             SimulatorAppRemoval.wait(in: root.appending(path: "data/Library/MobileInstallation/LaunchServicesOperations"))
+        }
+        if let ownedBoot {
+            let device = try operationTarget("simulator:" + identifier)
+            guard ownedBoot.matches(device), try SimulatorBoot.identify(device) == ownedBoot else { return }
         }
         try xcrun(["simctl", "shutdown", identifier])
     }
