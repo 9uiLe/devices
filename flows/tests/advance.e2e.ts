@@ -38,8 +38,12 @@ for (let round = 1; round <= rounds; round++) {
       {
         label: "Ready",
         async run() {
-          await app.open();
-          await expect(screen.getByText("Ready")).toBeVisible();
+          const bundleId = platform === "ios" ? process.env.IOS_APP_ID : process.env.ANDROID_APP_ID;
+          const ready = screen.getByText("Ready");
+          // The engine's preparation may leave the fixture open or defer launch to this step.
+          const reuse = round === 1 && bundleId === undefined && await ready.isVisible().catch(() => false);
+          if (!reuse) await app.open();
+          await expect(ready).toBeVisible();
         },
       },
       next("Done"),
