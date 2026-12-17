@@ -587,10 +587,19 @@ public extension Devices {
     static func shutdown(_ device: Device) throws {
         switch device.platform {
         case .simulator:
-            if device.state != "Shutdown" { try xcrun(["simctl", "shutdown", device.identifier]) }
+            try shutdownSimulator(device.identifier, state: device.state)
         case .android:
             try android(device, ["emu", "kill"])
         }
+    }
+
+    internal static func shutdownSimulator(_ identifier: String, state: String) throws {
+        guard state != "Shutdown" else { return }
+        if state == "Booted", let id = UUID(uuidString: identifier) {
+            let root = SimulatorFrames.metadata(id).deletingLastPathComponent()
+            SimulatorAppRemoval.wait(in: root.appending(path: "data/Library/MobileInstallation/LaunchServicesOperations"))
+        }
+        try xcrun(["simctl", "shutdown", identifier])
     }
 
     internal static func androidBootTarget(id: Device.ID, avd: String) throws -> Device {
