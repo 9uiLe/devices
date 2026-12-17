@@ -1,22 +1,28 @@
 #!/bin/bash
-# Run inside devices session exec, on a session reserved for this test.
 set -euo pipefail
-: "${DEVICES_SESSION_ID:?Run through devices session exec}"
+: "${DEVICES_SESSION_ID:?Run through devices session exec or e2e}"
 source_dir=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cd "$work"
 
-if [[ -n "${DEVICES_IOS_ID:-}" ]]; then
+install_ios() {
+    cd "$work"
     mkdir Flow.app
     cp "$source_dir/Info.plist" Flow.app/
     xcrun --sdk iphonesimulator clang -fobjc-arc -target "$(uname -m)-apple-ios17.0-simulator" \
         -framework UIKit -framework Foundation "$source_dir/Flow.m" -o Flow.app/Flow
     codesign -s - --force Flow.app
-    xcrun simctl install "${DEVICES_IOS_ID#simulator:}" Flow.app
-fi
+    local udid=${DEVICES_IOS_ID#simulator:} installed
+    if installed=$(xcrun simctl get_app_container "$udid" local.devices.flowlab app 2>/dev/null) &&
+        [[ -d "$installed" ]] && diff -qr Flow.app "$installed" >/dev/null; then
+        echo "Using identical iOS fixture on $udid"
+        return
+    fi
+    xcrun simctl install "$udid" Flow.app
+}
 
-if [[ -n "${DEVICES_ANDROID_ID:-}" ]]; then
+install_android() {
+    cd "$work"
     : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK directory}"
     export PATH="$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION:-37.0.0}:$ANDROID_HOME/platform-tools:$PATH"
     jar="$ANDROID_HOME/platforms/android-${ANDROID_API:-32}/android.jar"
@@ -34,4 +40,24 @@ if [[ -n "${DEVICES_ANDROID_ID:-}" ]]; then
     fi
     apksigner sign --ks "$keys/debug.jks" --ks-pass pass:android test.apk
     adb -s "${DEVICES_ANDROID_ID#android:}" install -r --no-incremental test.apk
+}
+
+if [[ -z "${DEVICES_IOS_ID:-}" && -z "${DEVICES_ANDROID_ID:-}" ]]; then
+    echo "No device assigned to this session" >&2
+    exit 1
 fi
+jobs=()
+if [[ -n "${DEVICES_IOS_ID:-}" ]]; then
+    install_ios &
+    jobs+=("$!")
+fi
+if [[ -n "${DEVICES_ANDROID_ID:-}" ]]; then
+    install_android &
+    jobs+=("$!")
+fi
+
+status=0
+for pid in "${jobs[@]}"; do
+    wait "$pid" || status=$?
+done
+exit "$status"

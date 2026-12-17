@@ -219,12 +219,14 @@ macOS ウィンドウとキャンバスを検証する場合は `--desktop --pai
 cli="$PWD/.build/release/devices"
 npm --prefix flows ci --ignore-scripts
 "$cli" session wait "$session_id"
-"$cli" session exec "$session_id" -- ./flows/fixture/install.sh
+"$cli" session e2e "$session_id" -- ./flows/prepare.sh ./flows/fixture/install.sh
 DEVICES_TAP_CLI="$cli" DEVICES_ROUNDS=5 "$cli" session e2e "$session_id" \
   --record "$PWD/.build/canvas.mp4" -- npm --prefix flows run flow -- advance.e2e.ts
 # 2 台でサンプルを 5 周した場合
 xcrun swift scripts/measure-canvas.swift .build/canvas.mp4 5
 ```
+
+`prepare.sh` はアプリのビルド・インストールと並行して、割り当てられた iOS の自動操作ランナーを起動します。Android のみの場合は指定コマンドだけを実行します。準備が成功したら同じセッションのまま録画とテストを開始してください。アプリに変更がなく、インストール済みなら次回は準備を省略できます。
 
 保存先には新しいファイル名を指定します。録画はセッションの全端末を含み、GUI を開かずに実行できます。失敗時に端末別の動画も残すには `DEVICES_DEVICE_VIDEO=1` を指定します。[フローの書き方と計測結果](flows/README.md)
 

@@ -3,12 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test sync.test.mjs",
+    "test": "node --test sync.test.mjs prepare.test.mjs",
     "flow": "e2e run --reporter list --output \"artifacts/${DEVICES_E2E_SYNC##*/}\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@e2e-dev/mobile": "0.13.1",
+    "agent-device": "0.21.45",
     "e2e": "0.26.1"
   },
   "devDependencies": {
