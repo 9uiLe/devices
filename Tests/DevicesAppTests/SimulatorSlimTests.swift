@@ -72,6 +72,20 @@ struct SimulatorSlimTests {
         #expect(try !record(keeping: ["wallpaper"], reducesWallpaperWork: true).ownsWallpaperPreference)
     }
 
+    @Test func automaticCopyRetainsEveryServiceAndRequiresAnEligiblePreference() throws {
+        let id = "simulator:fixture"
+        #expect(DeviceSession.Slim.policy(for: id, keeping: nil, reduce: false) == nil)
+        let copy = try #require(DeviceSession.Slim.policy(for: id, keeping: nil, reduce: true))
+        #expect(!copy.ownsWallpaperPreference)
+        #expect(copy.wallpaperSetupPending == true)
+        let plan = SimulatorSlim.Plan(keeping: Set(copy.keeping))
+        #expect(plan.unload.isEmpty)
+        #expect(plan.required.isSuperset(of: SimulatorSlim.Group.allCases.flatMap(\.labels)))
+        let explicit = try #require(DeviceSession.Slim.policy(for: id, keeping: [.wallpaper], reduce: true))
+        #expect(!explicit.ownsWallpaperPreference)
+        #expect(!SimulatorSlim.Plan(keeping: Set(explicit.keeping)).unload.isEmpty)
+    }
+
     @Test func keepingEverythingNeverRequestsABootout() {
         let plan = SimulatorSlim.Plan(keeping: Set(SimulatorSlim.Group.allCases))
         #expect(plan.unload.isEmpty)

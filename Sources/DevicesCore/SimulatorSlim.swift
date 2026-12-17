@@ -91,6 +91,22 @@ public enum SimulatorSlim {
         return plan.unload
     }
 
+    static func configureWallpaper(_ device: Device, name: String, owned: Bool, claim: () throws -> Void) throws -> Bool {
+        guard let target = try Inventory.load().dedicatedTarget(device, name: name), target.entry.state == "Booted" else {
+            throw DeviceError("The dedicated simulator did not boot.")
+        }
+        try ManagedDevices.require(device)
+        try Wallpaper.requireSupportedBuild(target.runtime?.buildversion)
+        let preferences = try Wallpaper.preferences(device)
+        if preferences[Wallpaper.key] != nil {
+            return owned && (try? Wallpaper.verify(preferences)) != nil
+        }
+        try claim()
+        try Wallpaper.apply(to: device)
+        try Wallpaper.verify(Wallpaper.preferences(device))
+        return true
+    }
+
     static func shutdown(_ device: Device, name: String, reducesWallpaperWork: Bool) throws {
         guard var target = try Inventory.load().dedicatedTarget(device, name: name) else { return }
         try ManagedDevices.require(device)

@@ -21,8 +21,18 @@ public struct DeviceSession: Codable, Identifiable, Equatable, Sendable {
     public struct Slim: Codable, Equatable, Sendable {
         public let simulatorID: Device.ID
         public let keeping: [SimulatorSlim.Group]
-        public let reducesWallpaperWork: Bool?
+        public fileprivate(set) var reducesWallpaperWork: Bool?
+        public fileprivate(set) var wallpaperSetupPending: Bool?
         public fileprivate(set) var unloaded: [String]?
+
+        static func policy(for id: Device.ID, keeping: Set<SimulatorSlim.Group>?, reduce: Bool) -> Self? {
+            // A conflict copy may skip gallery rendering, but only explicit --slim can unload services.
+            guard keeping != nil || reduce else { return nil }
+            let retained = SimulatorSlim.Group.allCases.filter { keeping?.contains($0) ?? ($0 != .wallpaper) }
+            return Self(simulatorID: id, keeping: retained,
+                        reducesWallpaperWork: keeping == nil ? nil : reduce && !retained.contains(.wallpaper),
+                        wallpaperSetupPending: keeping == nil ? true : nil)
+        }
 
         var ownsWallpaperPreference: Bool {
             reducesWallpaperWork == true && !keeping.contains(.wallpaper)
@@ -175,18 +185,16 @@ public enum DeviceSessions {
             for platform in [Device.Platform.android, .simulator] {
                 guard let index = requested.firstIndex(where: { $0.member.platform == platform }) else { continue }
                 let destination = requested[index]
-                if platform == .simulator, let slimKeeping, case .existing(let source) = destination {
-                    let (dedicated, runtimeBuild) = try Devices.newSimulator(like: source, slimSession: id)
+                if platform == .simulator, case .existing(let source) = destination,
+                   slimKeeping != nil || claimed.contains(source.id) {
+                    let (dedicated, policy) = try Devices.newSimulator(like: source, session: id, keeping: slimKeeping)
                     destinations[index] = .existing(dedicated)
-                    slim = .init(simulatorID: dedicated.id,
-                                 keeping: SimulatorSlim.Group.allCases.filter(slimKeeping.contains),
-                                 reducesWallpaperWork: !slimKeeping.contains(.wallpaper)
-                                    && SimulatorSlim.Wallpaper.canConfigure(dedicated, build: runtimeBuild))
+                    slim = policy
                 } else if claimed.contains(destination.member.id) {
-                    destinations[index] = try destination.independentCopy(excluding: claimed)
+                    destinations[index] = try destination.independentAndroidCopy(excluding: claimed)
                 } else if case .template(let device, _) = destination {
                     if try ManagedDevices.runningEmulators()[device.identifier] != nil {
-                        destinations[index] = try destination.independentCopy(excluding: claimed)
+                        destinations[index] = try destination.independentAndroidCopy(excluding: claimed)
                     } else {
                         try DeviceCapacity.requireSlot(.android)
                     }
@@ -206,7 +214,8 @@ public enum DeviceSessions {
         DispatchQueue.concurrentPerform(iterations: destinations.count) { index in
             do {
                 let destination = destinations[index]
-                if let slim = session.slim, case .existing(let dedicated) = destination, dedicated.id == slim.simulatorID {
+                if slimKeeping != nil, let slim = session.slim,
+                   case .existing(let dedicated) = destination, dedicated.id == slim.simulatorID {
                     let unloaded = try SimulatorSlim.start(dedicated, in: session)
                     results.withLock { $0.unloaded = unloaded }
                 } else {
@@ -367,6 +376,57 @@ public enum DeviceSessions {
         return try closeSession(id, pendingOnly: true)
     }
 
+    // First boot can replace the preferences database. Wait outside the lock so close can cancel the boot.
+    public static func finishWallpaperSetup(_ id: UUID) throws {
+        let session = try load(id)
+        guard let slim = session.slim, slim.wallpaperSetupPending == true else { return }
+        guard session.startup == .submitted, !slim.keeping.contains(.wallpaper),
+              SimulatorSlim.Plan(keeping: Set(slim.keeping)).unload.isEmpty else {
+            throw DeviceError("This session has no pending wallpaper setup.")
+        }
+        let device = try ownedSimulator(session, slim)
+        try ManagedDevices.require(device)
+        try Devices.xcrun(["simctl", "bootstatus", device.identifier])
+        try locked("wallpaper-\(id.uuidString)") {
+            let current = try load(id)
+            guard current.startup == .submitted, current.slim == slim else { return }
+            _ = try ownedSimulator(current, slim)
+            func record(owns: Bool, pending: Bool) throws {
+                try locked("claims") {
+                    var updated = try load(id)
+                    updated.slim?.reducesWallpaperWork = owns
+                    updated.slim?.wallpaperSetupPending = pending ? true : nil
+                    if !pending { updated.slim?.unloaded = [] }
+                    try save(updated)
+                }
+            }
+            let applied = try SimulatorSlim.configureWallpaper(device, name: Devices.slimSimulatorName(id),
+                                                              owned: slim.ownsWallpaperPreference) {
+                // Persist ownership first so close can undo an interrupted write.
+                try record(owns: true, pending: true)
+            }
+            try record(owns: applied, pending: false)
+        }
+    }
+
+    public static func recoverDisplay(_ id: UUID) throws -> InputDiagnostics {
+        try locked("agent-\(id.uuidString)", wait: false) {
+            try locked("manual-\(id.uuidString)", wait: false) {
+                let session = try load(id)
+                guard session.startup == .submitted, session.preboot == nil,
+                      let member = session.members.first(where: { $0.platform == .simulator }),
+                      let device = Devices.inventory().devices.first(where: member.matches),
+                      device.isReady, Devices.diagnose(device).canRecoverDisplay else {
+                    throw DeviceError("No stalled, unlocked iOS display in this session.")
+                }
+                try SimulatorScreen.recover(device)
+                let result = Devices.diagnose(device)
+                guard result.ready else { throw DeviceError(result.summary) }
+                return result
+            }
+        }
+    }
+
     public static func waitUntilReady(_ id: UUID, isCancelled: () -> Bool = { false }) throws -> DeviceSession {
         let deadline = ContinuousClock.now + .seconds(180)
         var bootChecked: Set<Device.ID> = []
@@ -385,6 +445,10 @@ public enum DeviceSessions {
                 continue
             }
             if session.startup == .submitted {
+                if session.slim?.wallpaperSetupPending == true {
+                    try finishWallpaperSetup(id)
+                    continue
+                }
                 let inventory = Devices.inventory()
                 let ready = session.members.compactMap { member in
                     inventory.devices.first { member.matches($0) && $0.isReady }
@@ -438,6 +502,12 @@ public enum DeviceSessions {
                     Date.now.timeIntervalSince(session.createdAt) >= leaseDuration else {
                 throw DeviceError("Wait for the startup request to finish before closing this session.")
             }
+            if session.slim?.wallpaperSetupPending == true {
+                return try locked("wallpaper-\(id.uuidString)") {
+                    try shutdownDedicatedDevices(load(id))
+                    return try markClosed(id)
+                }
+            }
             try shutdownDedicatedDevices(session)
             return try markClosed(id)
         }
@@ -462,9 +532,11 @@ public enum DeviceSessions {
             do { try closeAndroid(session) }
             catch { failures.append("Could not clean up the Android session: \(error.localizedDescription)") }
         }
-        if session.slim != nil {
-            do { try shutdownSlimSimulator(session) }
-            catch { failures.append("Could not clean up the slim simulator: \(error.localizedDescription)") }
+        if let slim = session.slim {
+            do {
+                try SimulatorSlim.shutdown(ownedSimulator(session, slim), name: Devices.slimSimulatorName(session.id),
+                                           reducesWallpaperWork: slim.ownsWallpaperPreference)
+            } catch { failures.append("Could not clean up the slim simulator: \(error.localizedDescription)") }
         }
         if !failures.isEmpty { throw DeviceError(failures.joined(separator: "\n")) }
     }
@@ -489,15 +561,14 @@ public enum DeviceSessions {
         if FileManager.default.fileExists(atPath: home.path) { try FileManager.default.removeItem(at: home) }
     }
 
-    private static func shutdownSlimSimulator(_ session: DeviceSession) throws {
-        guard let slim = session.slim else { return }
+    private static func ownedSimulator(_ session: DeviceSession, _ slim: DeviceSession.Slim) throws -> Device {
         let name = Devices.slimSimulatorName(session.id)
         let device = try Devices.parseDeviceID(slim.simulatorID)
         guard session.usesManagedDevices == true, device.platform == .simulator,
               session.members.contains(GroupMember(id: device.id, name: name)) else {
             throw DeviceError("Session \(session.id) does not own simulator '\(slim.simulatorID)'.")
         }
-        try SimulatorSlim.shutdown(device, name: name, reducesWallpaperWork: slim.ownsWallpaperPreference)
+        return device
     }
 
     private static func endLease(_ id: UUID) throws -> DeviceSession {
@@ -645,10 +716,8 @@ public enum DeviceSessions {
             }
         }
 
-        func independentCopy(excluding claimed: Set<Device.ID>) throws -> Destination {
+        func independentAndroidCopy(excluding claimed: Set<Device.ID>) throws -> Destination {
             switch self {
-            case .existing(let device) where device.platform == .simulator:
-                return .existing(try Devices.newSimulator(like: device).device)
             case .existing(let device), .template(let device, _):
                 try DeviceCapacity.requireSlot(.android)
                 let running = try ManagedDevices.runningEmulators()
@@ -707,24 +776,25 @@ public extension Devices {
         "Devices-Slim-\(sessionID.uuidString)"
     }
 
-    fileprivate static func newSimulator(like device: Device, slimSession: UUID? = nil) throws
-        -> (device: Device, runtimeBuild: String?) {
-        let arguments = slimSession == nil ? ["devices", "available", "--json"] : ["--json"]
-        let data = try xcrun(["simctl", "list"] + arguments)
+    fileprivate static func newSimulator(like device: Device, session: UUID, keeping: Set<SimulatorSlim.Group>?) throws
+        -> (Device, DeviceSession.Slim?) {
+        let data = try xcrun(["simctl", "list", "--json"])
         let inventory = try JSONDecoder().decode(SessionSimulators.self, from: data)
         for (runtime, devices) in inventory.devices {
             guard let source = devices.first(where: { $0.udid.uuidString == device.identifier }),
-                  slimSession == nil || source.isAvailable == true,
-                  let type = source.deviceTypeIdentifier else { continue }
-            if slimSession != nil, runtime != SimulatorSlim.runtime {
+                  source.isAvailable == true, let type = source.deviceTypeIdentifier else { continue }
+            if keeping != nil, runtime != SimulatorSlim.runtime {
                 throw DeviceError("Slim sessions require iOS 27.0. The source simulator uses \(runtime).")
             }
-            let name = slimSession.map(slimSimulatorName) ?? "Devices-\(UUID().uuidString.prefix(8))"
+            let build = inventory.runtimes?.first { $0.identifier == runtime }?.buildversion
+            let canReduce = runtime == SimulatorSlim.runtime && SimulatorSlim.Wallpaper.supports(build)
+            let name = keeping != nil || canReduce ? slimSimulatorName(session) : "Devices-\(UUID().uuidString.prefix(8))"
             let id = try createSimulator(name: name, type: type, runtime: runtime)
             let dedicated = Device(identifier: try parseDeviceID(id).identifier, name: name, platform: .simulator,
                                    state: "Shutdown", isReady: false)
-            let build = inventory.runtimes?.first { $0.identifier == runtime }?.buildversion
-            return (dedicated, build)
+            let reduce = canReduce && keeping?.contains(.wallpaper) != true
+                && SimulatorSlim.Wallpaper.canConfigure(dedicated, build: build)
+            return (dedicated, DeviceSession.Slim.policy(for: dedicated.id, keeping: keeping, reduce: reduce))
         }
         throw DeviceError("Cannot determine the device type and runtime of \(device.id).")
     }

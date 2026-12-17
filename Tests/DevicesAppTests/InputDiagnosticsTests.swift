@@ -11,6 +11,24 @@ struct InputDiagnosticsTests {
         #expect(InputDiagnostics.simulatorServices(system + "\n345 0 com.apple.backboardd").values.allSatisfy { $0 })
     }
 
+    @Test func displayRecoveryRequiresAWorkingInputRouteAndAnUnlockedBlankScreen() {
+        var checks = ["booted": true, "SpringBoard": true, "backboardd": true, "hidConnected": true,
+                      "unlocked": true, "screenAwake": false]
+        func canRecover() -> Bool {
+            InputDiagnostics(deviceID: "simulator:test", route: "SimulatorKit HID", ready: false,
+                             checks: checks, error: nil, developerDirectory: nil, runtime: SimulatorSlim.runtime)
+                .canRecoverDisplay
+        }
+        #expect(canRecover())
+        for key in ["booted", "SpringBoard", "backboardd", "hidConnected", "unlocked", "screenAwake"] {
+            checks[key]?.toggle()
+            #expect(!canRecover())
+            checks[key]?.toggle()
+        }
+        checks["screenAwake"] = nil
+        #expect(!canRecover())
+    }
+
     @Test func androidRequiresActiveDispatchAndPrimaryFocus() {
         let ready = """
         1

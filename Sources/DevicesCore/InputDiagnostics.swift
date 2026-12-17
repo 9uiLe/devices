@@ -11,8 +11,16 @@ public struct InputDiagnostics: Encodable, Sendable {
     public let runtime: String?
     public let deliveryVerified = false
 
+    public var canRecoverDisplay: Bool {
+        error == nil && checks["booted"] == true && checks["screenAwake"] == false && checks["unlocked"] == true
+            && checks["SpringBoard"] == true && checks["backboardd"] == true && checks["hidConnected"] == true
+    }
+
     public var summary: String {
         let failures = checks.filter { !$0.value }.keys.sorted().joined(separator: ", ")
+        if canRecoverDisplay {
+            return "ロック解除後も画面が消灯しています。画面の復旧では、一度ロックして再点灯し、上にスワイプします。"
+        }
         let status = ready ? "入力経路を確認しました。アプリへの到達は未確認です。"
             : error ?? "入力の準備ができていません。\(failures)"
         return [route, status, runtime, developerDirectory].compactMap { $0 }.joined(separator: "\n")
@@ -65,6 +73,11 @@ extension Devices {
                     "simctl", "spawn", device.identifier, "launchctl", "list",
                 ]))
                 checks.merge(InputDiagnostics.simulatorServices(String(decoding: data, as: UTF8.self))) { _, new in new }
+                if runtime == SimulatorSlim.runtime {
+                    let screen = try SimulatorScreen.read(device)
+                    checks["unlocked"] = screen == .awake || screen == .unlockedButBlanked
+                    checks["screenAwake"] = screen == .awake || screen == .locked
+                }
                 checks["hidConnected"] = false
                 _ = try LiveTouch(device: device)
                 checks["hidConnected"] = true
