@@ -159,8 +159,8 @@ Android は動く WebView で各方式を 5 秒ずつ交互に測りました。
 mkdir -p .build/benchmarks
 /usr/bin/xcrun clang -O2 -I Sources/AndroidVideo/include -c Sources/AndroidVideo/AndroidVideo.c \
   -o .build/benchmarks/AndroidVideo.o
-/usr/bin/xcrun swiftc -O -swift-version 6 -I Sources/AndroidVideo/include .build/benchmarks/AndroidVideo.o \
-  Sources/DevicesApp/AndroidFrames.swift Sources/DevicesApp/AndroidSharedVideo.swift \
+/usr/bin/xcrun swiftc -O -swift-version 6 -package-name Devices -I Sources/AndroidVideo/include .build/benchmarks/AndroidVideo.o \
+  Sources/DevicesVideo/AndroidFrames.swift Sources/DevicesVideo/AndroidSharedVideo.swift \
   scripts/AndroidFrameBenchmark.swift -lcurl -o .build/benchmarks/android-frame-benchmark
 .build/benchmarks/android-frame-benchmark "$(command -v adb)" "$emulator_id"
 ```

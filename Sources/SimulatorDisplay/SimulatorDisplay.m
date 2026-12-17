@@ -85,6 +85,9 @@
                 currentSurface = surface;
                 if (currentSurface) { frame((__bridge IOSurfaceRef)currentSurface); }
             } propertiesChangedCallback:^(id properties) {}];
+            dispatch_async(queue, ^{
+                if (currentSurface) { frame((__bridge IOSurfaceRef)currentSurface); }
+            });
             return capture;
         }
         return [self failedWithMessage:@"No compatible simulator display was found." error:error];

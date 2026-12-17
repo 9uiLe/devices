@@ -8,7 +8,7 @@ Android は同じポートを別の AVD が再利用できます。ポートか�
 
 ## iOS のライブ映像
 
-CoreSimulator は同じ IOSurface を更新します。[SimulatorFramePool](../Sources/DevicesApp/SimulatorFramePool.swift) は描画用に BGRA 画像を原寸でコピーし、読み取り前後の更新番号が異なる場合は一度読み直します。画面サイズが変わるとフレームのプールを作り直します。プールは端末のプレビューごとに最大 5 枚で、描画待ちの画像は最新の 1 枚です。
+CoreSimulator は同じ IOSurface を更新します。[SimulatorFramePool](../Sources/DevicesVideo/SimulatorFramePool.swift) は描画用に BGRA 画像を原寸でコピーし、読み取り前後の更新番号が異なる場合は一度読み直します。画面サイズが変わるとフレームのプールを作り直します。プールは端末のプレビューごとに最大 5 枚で、描画待ちの画像は最新の 1 枚です。
 
 [SurfaceCanvas](../Sources/DevicesApp/SurfaceCanvas.swift) は AVSampleBufferDisplayLayer に再生時刻待ちを省くよう指定します。タッチの開始・終了で画面同期を切り替えません。非対応形式、コピー失敗、ビデオレイヤーの混雑時には従来の Metal 描画を使います。[画面合成までの計測](performance.md#ios-の画面同期を維持した操作応答)も参照してください。
 
@@ -18,9 +18,9 @@ CoreSimulator は同じ IOSurface を更新します。[SimulatorFramePool](../S
 
 標準の縦向きでは [AndroidVideoEndpoint](../Sources/DevicesCore/AndroidVideoEndpoint.swift) が管理台帳と起動情報のプロセス、起動時刻、AVD 名、ポート、ビルドを照合します。接続先は `127.0.0.1` に限定し、プロキシとリダイレクトを無効にします。接続を受け付けたプロセスを確認してから認証トークンを送ります。
 
-[AndroidScreenStream](../Sources/DevicesApp/AndroidScreenStream.swift) は `streamScreenshot` で画面の更新通知を受け取り、専用の共有領域から原寸の RGBA 画像を読み取ります。ファイルは所有者だけが読み書きでき、最初の通知でファイル名を削除します。描画待ちは最新の 1 枚に制限します。接続できない場合、最初の画像を約 2 秒待っても届かない場合、配信が終了した場合、画像の形式や寸法が合わない場合は次の経路を使います。
+[AndroidScreenStream](../Sources/DevicesVideo/AndroidScreenStream.swift) は `streamScreenshot` で画面の更新通知を受け取り、専用の共有領域から原寸の RGBA 画像を読み取ります。ファイルは所有者だけが読み書きでき、最初の通知でファイル名を削除します。描画待ちは最新の 1 枚に制限します。接続できない場合、最初の画像を約 2 秒待っても届かない場合、配信が終了した場合、画像の形式や寸法が合わない場合は次の経路を使います。
 
-エミュレータが `-share-vid` をサポートしていれば、[共有メモリの読み取り処理](../Sources/DevicesApp/AndroidSharedVideo.swift) がポートに対応する領域を読み取り専用で開きます。端末の起動時刻より古いフレームや表示寸法と合わない領域は使いません。フレーム番号が変わったときだけ BGRA 画像をコピーし、画面の回転を反映します。コピー中に番号が変わった場合は次の画像を待ちます。描画待ちの画像は最新の 1 枚までです。
+エミュレータが `-share-vid` をサポートしていれば、[共有メモリの読み取り処理](../Sources/DevicesVideo/AndroidSharedVideo.swift) がポートに対応する領域を読み取り専用で開きます。端末の起動時刻より古いフレームや表示寸法と合わない領域は使いません。フレーム番号が変わったときだけ BGRA 画像をコピーし、画面の回転を反映します。コピー中に番号が変わった場合は次の画像を待ちます。描画待ちの画像は最新の 1 枚までです。
 
 共有メモリが利用できない場合は従来の ADB 転送を使います。タッチ座標はすべての経路で Android の表示サイズを基準にします。
 
@@ -72,3 +72,10 @@ CoreSimulator は同じ IOSurface を更新します。[SimulatorFramePool](../S
 `session close` と起動失敗時の復旧は、セッションの所有権、管理台帳、端末名、ランタイムを照合します。専用端末の停止後、壁紙設定を所有するセッションだけが `simctl spawn --standalone` で対象キーを削除し、不在を確認します。このモードは Xcode 27 で非推奨のため、新しいランタイムへの対応時には復元方法も検証します。旧セッションには所有記録がないので変更しません。復元に失敗した場合はセッションを閉じず、再試行できるようにします。
 
 Xcode 27 では `simctl` が Bash スクリプトです。`xcrun --find simctl` が選択したスクリプトの先頭が `#!/bin/bash` の場合、そのファイルを引数として Bash に渡します。Xcode のバージョン確認と初期設定処理も実行されます。実行ファイルなど形式が異なる場合は `xcrun simctl` をそのまま使います。
+
+
+## E2E の同期とキャンバス録画
+
+`session e2e` は手動入力を停止し、実行ごとに専用ディレクトリを作ります。[同期処理](../flows/sync.mjs) はテスト名、ステップ番号、操作名を照合して開始と結果確認をそろえます。片方の検証が失敗すると、もう一方が待ち合わせで停止します。ディレクトリはコマンドの終了時に破棄します。
+
+[CanvasRecording](../Sources/DevicesVideo/CanvasRecording.swift) はプレビューと同じ映像ソースを開き、全端末の初回フレームを保存してから子プロセスを起動します。[CanvasMovie](../Sources/DevicesVideo/CanvasMovie.swift) が共通の時計で全画面を合成し、時刻付きの H.264 フレームを MP4 に書きます。画像が変わらない区間は直前のフレームを保持します。画面録画の権限や前面ウィンドウには依存しません。

@@ -15,7 +15,7 @@ Usage: devices <command>
                 [--full-hd] [--cold] [--name] <name> <device> [<device>]
   session list
   session <wait|renew|release|close> <session-id>
-  session e2e <session-id> -- <command> [args...]
+  session e2e <session-id> [--record <canvas.mp4>] -- <command> [args...]
   session exec <session-id> -- <command> [args...]
   screenshot <device> <output.png>
   record <device> <seconds> <output.mp4>

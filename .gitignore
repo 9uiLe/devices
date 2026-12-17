@@ -10,6 +10,8 @@
 # E2E dependencies and outputs
 /e2e/node_modules/
 /e2e/artifacts/
+/flows/node_modules/
+/flows/artifacts/
 /*.apk
 __pycache__/
 *.pyc

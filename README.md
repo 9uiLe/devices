@@ -211,6 +211,23 @@ Devices CLI で検証用の iOS シミュレータと Android エミュレータ
 
 macOS ウィンドウとキャンバスを検証する場合は `--desktop --paired` を使います。4 台指定の既定の構文に `--desktop` を付けると、iOS と Android を引数の各順番で 1 台ずつ組にして並列に検証します。`--desktop --doctor` で実行元アプリの権限を確認できます。画面収録を許可している場合、`DEVICES_E2E_SCREENSHOT=1` を指定すると成功時のキャンバスも保存します。 [e2e の運用](docs/e2e-adoption.md)
 
+### 同じステップを両 OS で実行してキャンバスを録画する
+
+起動済みの検証用セッションで、初回にサンプルアプリをインストールします。Node.js 24、Xcode、Android 用には JDK と Android SDK を使います。片方の OS だけを割り当てた場合は、その端末だけで実行できます。
+
+```sh
+cli="$PWD/.build/release/devices"
+npm --prefix flows ci --ignore-scripts
+"$cli" session wait "$session_id"
+"$cli" session exec "$session_id" -- ./flows/fixture/install.sh
+DEVICES_TAP_CLI="$cli" DEVICES_ROUNDS=5 "$cli" session e2e "$session_id" \
+  --record "$PWD/.build/canvas.mp4" -- npm --prefix flows run flow -- advance.e2e.ts
+# 2 台でサンプルを 5 周した場合
+xcrun swift scripts/measure-canvas.swift .build/canvas.mp4 5
+```
+
+保存先には新しいファイル名を指定します。録画はセッションの全端末を含み、GUI を開かずに実行できます。失敗時に端末別の動画も残すには `DEVICES_DEVICE_VIDEO=1` を指定します。[フローの書き方と計測結果](flows/README.md)
+
 ### iOS と Android のセットで E2E を実行する
 
 `--paired` には iOS と Android の端末 ID を交互に渡します。1 組から実行でき、複数組を指定するとセットごとに別の E2E プロセスが並行して動きます。端末の重複指定はエラーになります。

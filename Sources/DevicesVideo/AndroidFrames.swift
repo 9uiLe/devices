@@ -2,9 +2,9 @@ import CoreGraphics
 import Darwin
 import Foundation
 
-enum AndroidFrames {
-    static let singleLongEdge = 1280
-    static let groupLongEdge = 960
+package enum AndroidFrames {
+    package static let singleLongEdge = 1280
+    package static let groupLongEdge = 960
 
     static func frameSize(_ displaySize: CGSize, maximumLongEdge: Int?) -> (width: Int, height: Int) {
         let scale: CGFloat
@@ -18,7 +18,7 @@ enum AndroidFrames {
         return (width, height)
     }
 
-    static func open(
+    package static func open(
         serial: String, executable: URL, displaySize: CGSize? = nil, maximumLongEdge: Int? = singleLongEdge
     ) throws -> AsyncThrowingStream<CGImage, any Error> {
         let displaySize = try displaySize ?? Self.display(serial: serial, executable: executable).size
@@ -77,10 +77,10 @@ enum AndroidFrames {
         }
     }
 
-    struct Display: Equatable, Sendable {
-        let size: CGSize
-        let rotation: Int?
-        var consoleRotation: Int?
+    package struct Display: Equatable, Sendable {
+        package let size: CGSize
+        package let rotation: Int?
+        package var consoleRotation: Int?
     }
 
     static func parseDisplay(_ display: String) -> Display? {
@@ -103,7 +103,7 @@ enum AndroidFrames {
         return nil
     }
 
-    static func display(serial: String, executable: URL) throws -> Display {
+    package static func display(serial: String, executable: URL) throws -> Display {
         let display = try query(
             ["dumpsys", "window", "displays"], serial: serial, executable: executable
         )

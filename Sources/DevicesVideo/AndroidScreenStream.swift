@@ -7,8 +7,8 @@ import os
 
 // The emulator_controller.proto streamScreenshot RPC sends Image metadata over
 // HTTP/2 and writes RGBA pixels to a client-owned mapping.
-enum AndroidScreenStream {
-    static func frames(serial: String, display: AndroidFrames.Display, startedAt: UInt64) -> AsyncStream<CGImage> {
+package enum AndroidScreenStream {
+    package static func frames(serial: String, display: AndroidFrames.Display, startedAt: UInt64) -> AsyncStream<CGImage> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let stopped = OSAllocatedUnfairLock(initialState: false)
             continuation.onTermination = { _ in stopped.withLock { $0 = true } }

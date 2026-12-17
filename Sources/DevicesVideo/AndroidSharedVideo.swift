@@ -5,7 +5,7 @@ import Darwin
 import Foundation
 
 /// The emulator's -share-vid buffer contains one BGRA image in physical orientation.
-enum AndroidSharedVideo {
+package enum AndroidSharedVideo {
     struct Layout: Sendable {
         let width: Int
         let height: Int
@@ -58,7 +58,7 @@ enum AndroidSharedVideo {
         }
     }
 
-    static func frames(serial: String, display: AndroidFrames.Display, startedAt: UInt64) -> AsyncStream<CGImage> {
+    package static func frames(serial: String, display: AndroidFrames.Display, startedAt: UInt64) -> AsyncStream<CGImage> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let worker = Task.detached(priority: .userInitiated) {
                 defer { continuation.finish() }

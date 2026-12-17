@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "allowJs": true,
+    "checkJs": true,
+    "strict": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["e2e.config.ts", "sync.mjs", "tests/*.ts"]
+}

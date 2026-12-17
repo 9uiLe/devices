@@ -1,3 +1,4 @@
+import DevicesVideo
 import AppKit
 import DevicesCore
 import Metal
