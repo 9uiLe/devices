@@ -120,6 +120,15 @@ public enum DeviceSessions {
         }
     }
 
+    static func reusableSimulator(in inventory: Inventory, excluding claimed: Set<Device.ID>) throws -> Device {
+        for state in ["Booted", "Booting", "Shutdown"] {
+            if let device = inventory.devices.first(where: {
+                $0.platform == .simulator && $0.state == state && !claimed.contains($0.id)
+            }) { return device }
+        }
+        throw DeviceError("No unassigned iOS simulator is available. Close a finished session to reuse its device.")
+    }
+
     public static func start(name: String, targets: [String], slimKeeping: Set<SimulatorSlim.Group>? = nil,
                              androidFullHD: Bool = false, androidCold: Bool = false) throws -> DeviceSession {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -129,24 +138,35 @@ public enum DeviceSessions {
         if slimKeeping != nil, !targets.contains(where: { $0.hasPrefix("simulator:") }) {
             throw DeviceError("A slim session requires an iOS simulator.")
         }
+        if slimKeeping != nil, targets.contains("simulator:auto") {
+            throw DeviceError("simulator:auto reuses an existing simulator and cannot be combined with --slim.")
+        }
         if (androidFullHD || androidCold) && !targets.contains(where: { $0.hasPrefix("avd:") }) {
             throw DeviceError("--full-hd and --cold require an avd: template.")
         }
         let inventory = targets.allSatisfy { $0.hasPrefix("avd:") }
             ? Inventory(devices: [], issues: []) : Devices.inventory()
-        let requested = try targets.map { try Destination($0, inventory: inventory, fullHD: androidFullHD) }
-        guard DeviceSession.Assignment(requested.map(\.member)) != nil else { throw invalidAssignment }
         let id = UUID()
         defer { notify_post(changeNotification) }
         return try locked("agent-\(id.uuidString)") {
-            try start(id: id, name: name, requested: requested, slimKeeping: slimKeeping, androidCold: androidCold)
+            try start(id: id, name: name, slimKeeping: slimKeeping, androidCold: androidCold) { claimed in
+                let requested = try targets.map { target -> Destination in
+                    if target == "simulator:auto" {
+                        return .existing(try reusableSimulator(in: inventory, excluding: claimed))
+                    }
+                    return try Destination(target, inventory: inventory, fullHD: androidFullHD)
+                }
+                guard DeviceSession.Assignment(requested.map(\.member)) != nil else { throw invalidAssignment }
+                return requested
+            }
         }
     }
 
-    private static func start(id: UUID, name: String, requested: [Destination],
-                              slimKeeping: Set<SimulatorSlim.Group>?, androidCold: Bool) throws -> DeviceSession {
+    private static func start(id: UUID, name: String, slimKeeping: Set<SimulatorSlim.Group>?, androidCold: Bool,
+                              resolve: (Set<Device.ID>) throws -> [Destination]) throws -> DeviceSession {
         let (session, destinations) = try locked("claims") {
             let claimed = Set(try list().flatMap { $0.members.map(\.id) })
+            let requested = try resolve(claimed)
             var destinations = requested
             var slim: DeviceSession.Slim?
             // Check Android availability before creating a persistent simulator for a pair.

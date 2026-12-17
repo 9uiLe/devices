@@ -166,6 +166,12 @@ elif sys.argv[3:] == ["emu", "avd", "name"]:
         })
         self.assertEqual(self.output("list", "--json")["devices"], [])
 
+    def test_auto_simulator_never_provisions_a_new_device(self):
+        self.rejected("session", "start", "Reuse", "simulator:auto", reason="No unassigned iOS simulator")
+        self.rejected("session", "start", "--slim", "Reuse", "simulator:auto", reason="cannot be combined")
+        self.assertEqual(self.output("session", "list"), [])
+        self.assertFalse((self.state / "ManagediOS.json").exists())
+
     def test_full_hd_applies_only_to_android_and_preserves_capacity_checks(self):
         self.state.mkdir(parents=True)
         self.settings.write_text('{"iosSimulators":0,"androidInstances":0}')

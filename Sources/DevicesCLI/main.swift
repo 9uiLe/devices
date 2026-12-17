@@ -38,10 +38,12 @@ Usage: devices <command>
 Use the device ID from 'devices list'. Apple coordinates are in points.
 Android coordinates are in pixels. Quote text, labels and URLs in your shell.
 Each session accepts one iOS simulator, one Android emulator, or one of each.
+Use simulator:auto to reuse an unassigned managed simulator, preferring a booted one.
+It never creates a simulator and cannot be combined with --slim.
 Use avd:TEMPLATE@PORT to start an Android emulator with an isolated copy of the AVD.
 A compatible Quick Boot snapshot loads by default. Add --cold to skip snapshot loading.
 Add --full-hd for 1080x1920 at 480 dpi. Both options require an avd: template.
-If a device is assigned, start requests a separate instance. Use the returned member IDs.
+If an explicit device ID is assigned, start requests a separate instance. Use the returned member IDs.
 With --slim, start creates a dedicated iOS 27.0 simulator using the source device type.
 Use --keep to retain selected service groups. On iOS 27.0 build 24A434, slim reduces wallpaper
 prewarming by default. Add wallpaper to --keep to retain it. Close shuts down the dedicated simulator.
