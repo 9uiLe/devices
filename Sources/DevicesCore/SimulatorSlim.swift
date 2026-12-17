@@ -95,7 +95,7 @@ public enum SimulatorSlim {
         guard var target = try Inventory.load().dedicatedTarget(device, name: name) else { return }
         try ManagedDevices.require(device)
         if target.entry.state != "Shutdown" {
-            let shutdown = Result { try Devices.shutdown(device) }
+            let shutdown = Result { try Devices.shutdownSimulator(target.entry.udid, state: target.entry.state) }
             guard let current = try Inventory.load().dedicatedTarget(device, name: name) else { return }
             guard current.entry.state == "Shutdown" else {
                 try shutdown.get()

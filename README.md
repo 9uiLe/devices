@@ -46,7 +46,11 @@ cli="$(/usr/bin/xcrun swift build -c release --show-bin-path)/devices"
 
 セッション名は必須です。名前が `simulator:`、`android:`、`avd:` で始まる場合は、`session start --name` に続けて名前と端末 ID を渡します。
 
-セッションに指定できるのは、iOS 1 台、Android 1 台、または iOS と Android を 1 台ずつです。同じ端末を別セッションに指定すると、iOS は同じ機種・OS の初期状態のシミュレータ、Android は同じ AVD の別インスタンスを用意します。空き枠がない場合はエラーになります。実際の端末 ID は `session start` が返す `members` で確認してください。
+セッションに指定できるのは、iOS 1 台、Android 1 台、または iOS と Android を 1 台ずつです。実際の端末 ID は `session start` が返す `members` で確認してください。
+
+**iOS の端末を増やさずに使う場合**は `devices session start feature-a simulator:auto` を実行します。割り当てのない管理端末から、起動済み、起動中、停止中の順に 1 台選びます。全台が使用中なら新規作成せずにエラーを返します。`--slim` とは併用できません。前のアプリやデータは残るため、特定の環境が必要な場合は端末 ID を指定してください。
+
+使用中の端末 ID を明示して別セッションを開始すると、iOS は同じ機種・OS の初期状態のシミュレータ、Android は同じ AVD の別インスタンスを用意します。iOS の新規端末はセッション終了後も残ります。空き枠がない場合はエラーになります。
 
 キャンバスには、そのセッションに割り当てられた端末だけが表示されます。iOS と Android を1台ずつ指定すると、iOS が左、Android が右に並びます。ホームへの移動や外観の切り替えには、各端末の横にあるボタンを使います。
 
@@ -95,12 +99,12 @@ Rust と描画の境界は [端末グループの構成](docs/architecture.md) �
 
 最初に `devices capacity` と `devices list` で空き枠と再利用できる端末を確認します。新たに追加する場合は `devices add --help` で iOS、Android、両方の構文を確認してください。`add` は起動完了まで待ち、端末 ID を JSON で返します。iOS の端末タイプとランタイム ID は `xcrun simctl list devicetypes` と `xcrun simctl list runtimes`、Android のテンプレート名は `devices avds` で確認できます。Xcode や Android Studio で追加した端末や以前のセッションは、Devices に自動で取り込みません。
 
-`devices session start` に `devices list` の端末 ID、または `avd:テンプレート名@ポート` を渡します。停止中の iOS シミュレータと指定した Android テンプレートを、端末のウィンドウを開かずに起動します。
+`devices session start` に `simulator:auto`、`devices list` の端末 ID、または `avd:テンプレート名@ポート` を渡します。前のセッションが完了したら `session close` で割り当てを解除すると、次のセッションでそのまま起動済みの iOS 端末を再利用できます。
 
 以下は `./scripts/dev.sh --e2e` で入ったシェルで実行します。Android テンプレート名は `devices avds` で確認できます。
 
 ```sh
-"$cli" session start feature-a "$ios_id" avd:Pixel_API_32@5558
+"$cli" session start feature-a simulator:auto avd:Pixel_API_32@5558
 "$cli" session wait "$session_id"
 "$cli" session e2e "$session_id" -- sh -c \
   './scripts/test-e2e.sh --android-app "$DEVICES_ANDROID_ID" ./app.apk com.example.app ./scenario.json'
@@ -160,6 +164,8 @@ iOS 27.0 のビルド `24A434` では、専用端末の壁紙ギャラリーの�
 すでに起動した端末を使う場合は `android:emulator-5558` のように ID を指定します。未割り当ての端末はそのまま使い、別セッションが使用中なら元の AVD から専用コピーを作ります。`devices add android --full-hd` は従来どおりコールド起動です。
 
 独立した iOS データが必要なときは、`devices add ios --name <name> --clone <simulator>` で停止中の管理対象を複製し、返された ID を使います。終了後も不要な端末は `devices shutdown <device>` で停止できます。起動直後に CLI を戻す場合は `devices boot <simulator> --no-wait` を使います。
+
+アプリ削除直後に iOS シミュレータを停止すると、次回起動時にアプリ一覧の再取得で時間がかかることがあります。Devices は削除の登録処理が残っている場合だけ、停止前に最長 10 秒待ちます。処理の状態を読み取れない場合や時間切れの場合も停止を続行します。
 
 ### 端末の上限を設定する
 
