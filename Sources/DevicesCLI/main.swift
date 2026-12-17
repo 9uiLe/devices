@@ -13,6 +13,8 @@ Usage: devices <command>
   shutdown <device>
   session start [--slim [--keep siri,spotlight,health,home,weather,news,wallpaper]]
                 [--full-hd] [--cold] [--name] <name> <device> [<device>]
+  session preboot [--timeout seconds] <name> [simulator:auto|simulator:UDID]
+  session cancel <session-id>
   session list
   session <wait|renew|release|close> <session-id>
   session e2e <session-id> [--record <canvas.mp4>] -- <command> [args...]
@@ -38,6 +40,8 @@ Usage: devices <command>
 Use the device ID from 'devices list'. Apple coordinates are in points.
 Android coordinates are in pixels. Quote text, labels and URLs in your shell.
 Each session accepts one iOS simulator, one Android emulator, or one of each.
+Preboot reserves one stopped, unassigned iOS simulator. Run session wait to use it, or cancel to stop it.
+Unused preboots stop after 30 seconds by default (1 to 60 seconds).
 Use simulator:auto to reuse an unassigned managed simulator, preferring a booted one.
 It never creates a simulator and cannot be combined with --slim.
 Use avd:TEMPLATE@PORT to start an Android emulator with an isolated copy of the AVD.

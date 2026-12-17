@@ -6,6 +6,39 @@ import os
 
 func runSession(_ arguments: [String]) throws {
     switch arguments.first {
+    case "preboot":
+        var values = arguments.dropFirst()
+        var timeout = 30
+        if values.first == "--timeout" {
+            guard let raw = values.dropFirst().first, let seconds = Int(raw) else {
+                throw CLIError(message: "Provide a preboot timeout in seconds.")
+            }
+            timeout = seconds
+            values = values.dropFirst(2)
+        }
+        guard let name = values.first, !name.hasPrefix("--"), values.count <= 2 else {
+            throw CLIError(message: "Usage: devices session preboot [--timeout seconds] <name> [simulator:auto|simulator:UDID]")
+        }
+        try withPrebootSignals { signals in
+            let session = try DeviceSessions.preboot(name: name, target: values.dropFirst().first ?? "simulator:auto",
+                                                     timeout: timeout) { id in
+                let watcher = Process()
+                watcher.executableURL = Bundle.main.executableURL
+                watcher.arguments = ["session", "_watch-preboot", id.uuidString]
+                watcher.standardInput = FileHandle.nullDevice
+                watcher.standardOutput = FileHandle.nullDevice
+                watcher.standardError = FileHandle.nullDevice
+                try watcher.run()
+            }
+            if signals.withLock({ $0.received != nil }) {
+                _ = try DeviceSessions.cancelPreboot(session.id)
+                throw CancellationError()
+            }
+            try printJSON(session)
+        }
+    case "_watch-preboot" where arguments.count == 2:
+        guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Invalid reservation.") }
+        try DeviceSessions.supervisePreboot(id)
     case "start":
         var values = arguments.dropFirst()
         var slim = false
@@ -59,10 +92,17 @@ func runSession(_ arguments: [String]) throws {
         try printJSON(session)
         if case .failed(let errors) = session.startup { throw CLIError(message: errors.joined(separator: "\n")) }
     case "list" where arguments.count == 1:
+        try DeviceSessions.reapExpiredPreboots()
         try printJSON(DeviceSessions.list())
     case "wait" where arguments.count == 2:
         guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Provide a session ID.") }
-        try printJSON(DeviceSessions.waitUntilReady(id))
+        if try DeviceSessions.load(id).preboot != nil {
+            try withPrebootSignals { signals in
+                try printJSON(DeviceSessions.waitUntilReady(id) { signals.withLock { $0.received != nil } })
+            }
+        } else {
+            try printJSON(DeviceSessions.waitUntilReady(id))
+        }
     case "exec", "e2e":
         let e2e = arguments[0] == "e2e"
         let record = e2e && arguments.count >= 4 && arguments[2] == "--record"
@@ -95,11 +135,12 @@ func runSession(_ arguments: [String]) throws {
             }
         }
         exit(status)
-    case "renew", "release", "close":
+    case "renew", "release", "close", "cancel":
         guard arguments.count == 2, let id = UUID(uuidString: arguments[1]) else {
             throw CLIError(message: "Provide a session ID from 'devices session list'.")
         }
         switch arguments[0] {
+        case "cancel": try printJSON(DeviceSessions.cancelPreboot(id))
         case "renew": try printJSON(DeviceSessions.renew(id))
         case "release": try printJSON(DeviceSessions.release(id))
         default: try printJSON(DeviceSessions.closeSession(id))
@@ -112,6 +153,18 @@ func runSession(_ arguments: [String]) throws {
 private struct CommandSignals: Sendable {
     var target: pid_t?
     var received: Int32?
+}
+
+private func withPrebootSignals(_ operation: (OSAllocatedUnfairLock<CommandSignals>) throws -> Void) throws {
+    let status = try withSessionCommandSignals(e2e: false) { signals in
+        do {
+            try operation(signals)
+            return 0
+        } catch is CancellationError {
+            return signals.withLock { ($0.received ?? SIGINT) + 128 }
+        }
+    }
+    if status != 0 { exit(status) }
 }
 
 private func withSessionCommandSignals(

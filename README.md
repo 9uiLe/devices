@@ -54,6 +54,22 @@ cli="$(/usr/bin/xcrun swift build -c release --show-bin-path)/devices"
 
 キャンバスには、そのセッションに割り当てられた端末だけが表示されます。iOS と Android を1台ずつ指定すると、iOS が左、Android が右に並びます。ホームへの移動や外観の切り替えには、各端末の横にあるボタンを使います。
 
+### 停止中の iOS を先に起動する
+
+ビルドなどを待つ間に iOS を起動できます。利用予定の約 10 秒前に予約し、実際に使うときに同じセッション ID で `wait` を実行します。
+
+```sh
+session_id=$("$cli" session preboot --timeout 30 feature-a simulator:auto | jq -er .id)
+# ここで端末を使わない準備を進める
+"$cli" session wait "$session_id"
+```
+
+予約対象は、どのセッションにも割り当てられていない停止中の管理端末 1 台です。`simulator:auto` を省略するか、`simulator:UDID` で指定できます。空きがなければ失敗します。端末の追加、アプリの削除、壁紙設定の変更は行いません。
+
+- 利用を取りやめる場合は `"$cli" session cancel "$session_id"` で停止します。予約中の `release`、`close`、`wait` の中断でも停止します。
+- 予約から既定で 30 秒（指定範囲 1〜60 秒）以内に `wait` が成功しなければ、自動で停止して割り当てを解除します。起動と入力診断の時間も含みます。
+- `wait` が成功するとキャンバスに表示され、通常と同じく 5 分間確保されます。以降は予約の期限や `cancel` で停止しません。作業後は `session close` で割り当てを解除してください。起動したまま再利用できます。
+
 ## 操作フローを設計する
 
 Codex のプラグイン一覧で **Devices** をソースに選び、**Devices Design** をインストールします。CLI から設定する場合は、プロジェクトのルートで実行します。
