@@ -67,11 +67,26 @@ public enum Devices {
     public static func inventory(reuseAndroidReadiness: Bool = false) -> Inventory {
         do {
             let simulators = Set(try ManagedDevices.simulators().map(\.uuidString))
-            let emulators = try ManagedDevices.connectedEmulators()
-            let inventory: Inventory = try RustCore.decode(.inventory(adb: adbPath, simulators: simulators, emulators: emulators,
-                                                                     reuseAndroidReadiness: reuseAndroidReadiness))
-            guard let fixtureIDs else { return inventory }
-            return Inventory(devices: inventory.devices.filter { fixtureIDs.contains($0.id) }, issues: inventory.issues)
+            var emulators = try ManagedDevices.connectedEmulators()
+            var paused: [Device] = []
+            var reads: [AndroidUse] = []
+            for (serial, instance) in emulators {
+                let idle = AndroidIdle(serial: serial, instance: instance)
+                if let read = try idle.acquire(wait: false, recordsActivity: false), !idle.isPaused {
+                    reads.append(read)
+                } else {
+                    emulators.removeValue(forKey: serial)
+                    paused.append(Device(identifier: serial, name: instance.avd, platform: .android,
+                                         state: AndroidIdle.pausedState, isReady: false))
+                }
+            }
+            let inventory: Inventory = try withExtendedLifetime(reads) {
+                try RustCore.decode(.inventory(adb: adbPath, simulators: simulators, emulators: emulators,
+                                               reuseAndroidReadiness: reuseAndroidReadiness))
+            }
+            let devices = inventory.devices + paused.sorted { $0.id < $1.id }
+            return Inventory(devices: fixtureIDs.map { ids in devices.filter { ids.contains($0.id) } } ?? devices,
+                             issues: inventory.issues)
         } catch {
             return Inventory(devices: [], issues: [error.localizedDescription])
         }
@@ -86,7 +101,7 @@ public enum Devices {
                   (try? ManagedDevices.require(device)) != nil else {
                 throw DeviceError("Device is not in the inventory.")
             }
-            guard device.isReady else {
+            guard device.isReady || device.state == AndroidIdle.pausedState else {
                 throw DeviceError("Device is not ready (\(device.state)).")
             }
             switch (device.platform, action) {
@@ -112,7 +127,10 @@ public enum Devices {
                     arguments = ["input", "swipe", String(x), String(y), String(endX), String(endY)]
                 }
                 return {
-                    _ = try run(adb, ["-s", device.identifier, "shell"] + arguments)
+                    let use = try beginAndroidUse(device)
+                    try withExtendedLifetime(use) {
+                        _ = try run(adb, ["-s", device.identifier, "shell"] + arguments)
+                    }
                 }
             }
         }
@@ -152,6 +170,9 @@ public enum Devices {
     public static func operationTarget(_ id: String) throws -> Device {
         let device = try parseDeviceID(id)
         try ManagedDevices.require(device)
+        if device.platform == .android, let current = try ManagedDevices.runningEmulators()[device.identifier] {
+            return Device(identifier: device.identifier, name: current.avd, platform: .android, state: "", isReady: true)
+        }
         return device
     }
 

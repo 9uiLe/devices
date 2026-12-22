@@ -7,17 +7,21 @@ Usage: devices <command>
   list [--json]
   capacity
   avds
+  avds prepare <template> [--full-hd]
+  avds status <template> --json
   add <ios|android|both> [options]
   boot <device> [--no-wait|--measure]
   inspect <simulator> [--requires push,storekit,universal-links,icloud,widgets]
   shutdown <device>
+  resume <android>
   session start [--slim [--keep siri,spotlight,health,home,weather,news,wallpaper]]
-                [--full-hd] [--cold] [--name] <name> <device> [<device>]
+                [--full-hd] [--cold|--require-restore] [--name] <name> <device> [<device>]
   session preboot [--timeout seconds] [--launch bundle-id] <name> [simulator:auto|simulator:UDID]
   session cancel <session-id>
   session recover-display <session-id>
   session list
   session <wait|renew|release|close> <session-id>
+  session auto-pause <session-id> <on|off>
   session e2e <session-id> [--record <canvas.mp4>] -- <command> [args...]
   session exec <session-id> -- <command> [args...]
   screenshot <device> <output.png>
@@ -47,7 +51,11 @@ Unused preboots stop after 30 seconds by default (1 to 60 seconds).
 Use simulator:auto to reuse an unassigned managed simulator, preferring a booted one.
 It never creates a simulator and cannot be combined with --slim.
 Use avd:TEMPLATE@PORT to start an Android emulator with an isolated copy of the AVD.
-A compatible Quick Boot snapshot loads by default. Add --cold to skip snapshot loading.
+Prepare a Quick Boot base with 'devices avds prepare <template>' while the source AVD is stopped.
+Add --full-hd to prepare a separate Full HD base. Use 'avds status <template> --json' to check both.
+The source AVD is kept intact. Preparation temporarily uses an Android capacity slot.
+Session start reports cold fallback or unconfirmed restoration on stderr and in androidBoot.
+Use --require-restore to fail unless Quick Boot is confirmed, or --cold to skip restoration.
 Add --full-hd for 1080x1920 at 480 dpi. Both options require an avd: template.
 If an explicit device ID is assigned, start requests a separate instance. Use the returned member IDs.
 On iOS 27.0 build 24A434, a new conflict copy also limits wallpaper rendering after boot.
@@ -56,6 +64,10 @@ Use session recover-display only if diagnose reports unlocked=true and screenAwa
 With --slim, start creates a dedicated iOS 27.0 simulator using the source device type.
 Use --keep to retain selected service groups. On iOS 27.0 build 24A434, slim reduces wallpaper
 prewarming by default. Add wallpaper to --keep to retain it. Close shuts down the dedicated simulator.
+Android sessions pause when hidden and unused, 60 seconds after release or lease expiry
+and the last operation or display, whichever is later.
+Devices resumes a paused session for use. Run 'devices resume <android>' before external adb,
+or turn auto-pause off for the session.
 Release ends the agent lease. Close frees the assigned devices and removes the session's AVD copy.
 Run 'devices add --help' for device provisioning.
 """
@@ -111,6 +123,9 @@ func run(_ arguments: [String]) async throws {
             for device in inventory.devices {
                 print([device.id, device.state, device.name].joined(separator: "\t"))
             }
+            if inventory.devices.contains(where: { $0.state == "Paused" }) {
+                printError("Paused Android emulators: run 'devices resume <device>' before external adb.")
+            }
             for issue in inventory.issues {
                 printError(issue)
             }
@@ -123,8 +138,16 @@ func run(_ arguments: [String]) async throws {
         return
     }
     if command == "avds" {
-        guard values.isEmpty else { throw CLIError(message: "Usage: devices avds") }
-        for name in try Devices.androidAVDs() { print(name) }
+        switch values.first {
+        case nil:
+            for name in try Devices.androidAVDs() { print(name) }
+        case "prepare" where scope == nil && (values.count == 2 || (values.count == 3 && values[2] == "--full-hd")):
+            try printJSON(Devices.prepareAndroidBootBase(values[1], fullHD: values.count == 3, progress: printError))
+        case "status" where scope == nil && values.count == 3 && values[2] == "--json":
+            try printJSON(Devices.androidBootBaseStatus(values[1]))
+        default:
+            throw CLIError(message: "Usage: devices avds | avds prepare <template> [--full-hd] | avds status <template> --json")
+        }
         return
     }
     if let scope {
@@ -158,7 +181,7 @@ func run(_ arguments: [String]) async throws {
     let arities: [String: Int] = [
         "boot": 1, "screenshot": 2, "record": 3, "measure-mirror": 2, "diagnose": 1, "describe": 1, "tap": 3, "swipe": 5,
         "home": 1, "type": 2, "apps": 1, "install": 2, "launch": 2, "open-url": 2, "appearance": 2,
-        "shutdown": 1,
+        "shutdown": 1, "resume": 1,
     ]
     let noWait = command == "boot" && values.count == 2 && values[1] == "--no-wait"
     let measure = command == "boot" && values.count == 2 && values[1] == "--measure"
@@ -178,11 +201,22 @@ func run(_ arguments: [String]) async throws {
         device = match
     }
 
+    let androidUse: AndroidUse?
+    switch command {
+    case "diagnose", "boot", "measure-mirror", "resume", "shutdown":
+        androidUse = nil
+    default:
+        androidUse = try Devices.beginAndroidUse(device, sessionID: scope?.id)
+    }
+    defer { withExtendedLifetime(androidUse) {} }
+
     switch command {
     case "boot":
         if measure { try measureBoot(device) } else { try Devices.boot(device, wait: !noWait) }
     case "shutdown":
         try Devices.shutdown(device)
+    case "resume":
+        ensureAndroidIdleWatcher(try DeviceSessions.resumeAndroid(device))
     case "screenshot":
         let destination = URL(filePath: values[1])
         guard destination.pathExtension.lowercased() == "png" else {

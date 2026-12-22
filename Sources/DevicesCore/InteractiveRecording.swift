@@ -7,11 +7,13 @@ public final class InteractiveRecording: Sendable {
     }
 
     private let recorder: Recorder
+    private let androidUse: AndroidUse?
     private let directory: URL
     public let file: URL
 
     public init(device: Device) throws {
         try ManagedDevices.require(device)
+        androidUse = try Devices.beginAndroidUse(device)
         let manager = FileManager.default
         directory = manager.temporaryDirectory.appendingPathComponent("devices-\(UUID())", isDirectory: true)
         file = directory.appendingPathComponent(device.platform == .simulator ? "recording.mov" : "recording.mp4")

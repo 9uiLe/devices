@@ -134,7 +134,10 @@ class DeviceCLIContract(unittest.TestCase):
         snapshot.mkdir(parents=True)
         (avd_home / "TestAVD.ini").write_text(f"path={template}\ntarget=android-32\n")
         hardware = "hw.lcd.width=1080\nhw.lcd.height=1920\nhw.lcd.density=480\n"
-        (template / "config.ini").write_text(hardware)
+        image = sdk / "system-images" / "test"
+        image.mkdir(parents=True)
+        (image / "system.img").write_bytes(b"Test image")
+        (template / "config.ini").write_text(hardware + "image.sysdir.1=system-images/test/\n")
         (snapshot / "hardware.ini").write_text(hardware)
         (snapshot / "snapshot.pb").write_bytes(b"template snapshot")
         (snapshot / "ram.bin").write_bytes(b"template RAM")
@@ -176,6 +179,11 @@ report.write_text(json.dumps({
 report.replace(probe)
 if os.environ.get("FAKE_EMULATOR_FAIL"):
     sys.exit(1)
+if prior_snapshot and "-no-snapshot-load" not in args:
+    if os.environ.get("FAKE_EMULATOR_RESTORE_FAILURE"):
+        print("WARNING | Failed to load snapshot 'default_boot'", flush=True)
+    else:
+        print("INFO | Successfully loaded snapshot 'default_boot' using 12 ms", flush=True)
 with socket.socket() as listener:
     listener.bind(("127.0.0.1", int(args[args.index("-port") + 1])))
     listener.listen()
@@ -183,12 +191,65 @@ with socket.socket() as listener:
         connection, _ = listener.accept()
         connection.close()
 """)
-        adb.write_text(f"#!{sys.executable}\n" + """import sys
+        adb.write_text(f"#!{sys.executable}\n" + """import json
+import os
+from pathlib import Path
+import sys
+import time
 
+idle = os.environ.get("FAKE_ANDROID_IDLE")
+target = Path(idle) if idle else None
+args = sys.argv[3:]
+if target and args in (["emu", "avd", "status"], ["emu", "avd", "pause"], ["emu", "avd", "resume"]):
+    if args[-1] == "pause":
+        target.with_suffix(".pausing").touch()
+        time.sleep(0.5)
+        target.write_text("paused")
+    elif args[-1] == "resume":
+        target.unlink(missing_ok=True)
+    else:
+        state = "stopped" if target.exists() else "running"
+        print(f"virtual device is {state}")
+    print("OK")
+    sys.exit()
+if target and target.exists() and args[:1] in (["shell"], ["exec-out"]):
+    with target.with_suffix(".bad").open("a") as log:
+        log.write(f"{args}\\n")
+    sys.exit(1)
 if sys.argv[1:] == ["devices", "-l"]:
     print("List of devices attached")
+    if target:
+        launch = json.loads(Path(os.environ["FAKE_EMULATOR_PROBE"]).read_text())
+        port = launch["args"][launch["args"].index("-port") + 1]
+        print(f"emulator-{port} device transport_id:1")
+elif target and args[:1] == ["exec-out"]:
+    sys.stdout.buffer.write(bytes((137, 80, 78, 71, 13, 10, 26, 10)))
+elif target and args[:1] == ["shell"] and "resolve-activity" in args[-1]:
+    print("com.example.fixture/.Activity")
+elif target and args[:1] == ["shell"] and "start" in args[-1]:
+    time.sleep(float(os.environ.get("FAKE_ANDROID_IDLE_LAUNCH_DELAY", "0")))
+    print("Status: ok")
+elif target and args == ["emu", "kill"]:
+    launch = json.loads(Path(os.environ["FAKE_EMULATOR_PROBE"]).read_text())
+    os.kill(launch["pid"], 15)
+    print("OK")
+elif target and args == ["shell", "getprop sys.boot_completed; dumpsys input"]:
+    print("1\\nDispatchEnabled: true\\nDispatchFrozen: false\\nFocusedWindows:\\n displayId=0, name='Test'")
 elif sys.argv[3:] == ["emu", "avd", "name"]:
     print("TestAVD\\nOK")
+elif sys.argv[3:] == ["shell", "getprop", "sys.boot_completed"]:
+    print("1")
+elif sys.argv[3:] == ["emu", "avd", "snapshot", "save", "default_boot"]:
+    launch = json.loads(Path(os.environ["FAKE_EMULATOR_PROBE"]).read_text())
+    if "-read-only" in launch["args"]:
+        sys.exit(1)
+    avd = Path(launch["avdPath"])
+    snapshot = avd / "snapshots" / "default_boot"
+    snapshot.mkdir(parents=True, exist_ok=True)
+    (snapshot / "snapshot.pb").write_bytes(b"prepared snapshot")
+    (snapshot / "ram.bin").write_bytes(b"prepared RAM")
+    (snapshot / "hardware.ini").write_text((avd / "config.ini").read_text())
+    print("OK")
 """)
         emulator.chmod(0o700)
         adb.chmod(0o700)
@@ -348,6 +409,246 @@ elif sys.argv[3:] == ["emu", "avd", "name"]:
                     os.kill(json.loads(probe.read_text())["pid"], signal.SIGTERM)
                 except ProcessLookupError:
                     pass
+
+    def test_prepared_quick_boot_is_verified_and_invalidated(self):
+        source, original, probe, target = self.fake_android_sdk()
+        ram = original.with_name("ram.bin")
+        ram.unlink()
+        self.assertEqual(self.output("avds", "status", "TestAVD", "--json")["standard"]["state"], "missing")
+
+        self.settings.parent.mkdir(parents=True)
+        self.settings.write_text('{"iosSimulators": 4, "androidInstances": 0}')
+        self.rejected("avds", "prepare", "TestAVD", reason="capacity reached")
+        self.settings.unlink()
+        prepared = self.output("avds", "prepare", "TestAVD")
+        self.assertEqual(prepared["standard"]["state"], "ready")
+        self.assertEqual(prepared["fullHD"]["state"], "missing")
+        base = prepared["standard"]["baseID"]
+        self.assertFalse(ram.exists())
+        self.assertEqual(original.read_bytes(), b"template snapshot")
+        self.assertEqual(self.output("capacity")["android"]["used"], 0)
+
+        session = self.output("session", "start", "--require-restore", "Restore", target)
+        try:
+            self.assertEqual(session["androidBoot"], {"outcome": "restored", "baseID": base})
+            self.assertEqual(json.loads(probe.read_text())["snapshot"], "prepared snapshot")
+        finally:
+            self.output("session", "close", session["id"])
+
+        result = self.cli("avds", "prepare", "TestAVD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        replacement = json.loads(result.stdout)["standard"]["baseID"]
+        self.assertNotEqual(replacement, base)
+        old_directory = self.state / "AndroidBootBases" / "TestAVD" / "default" / base
+        self.assertTrue(old_directory.is_dir())
+        self.assertIn(f"Retained Quick Boot generation: {old_directory.resolve()}", result.stderr)
+        self.assertRegex(result.stderr, r"Retained Quick Boot generations total: [1-9][0-9]* bytes")
+        base = replacement
+
+        self.env["FAKE_EMULATOR_RESTORE_FAILURE"] = "1"
+        try:
+            self.rejected("avds", "prepare", "TestAVD", reason="rejected")
+        finally:
+            self.env.pop("FAKE_EMULATOR_RESTORE_FAILURE")
+        self.assertEqual(self.output("avds", "status", "TestAVD", "--json")["standard"]["baseID"], base)
+        self.assertEqual(self.output("capacity")["android"]["used"], 0)
+
+        config = source / "TestAVD.avd" / "config.ini"
+        config.write_text(config.read_text() + "hw.ramSize=2048\n")
+        status = self.output("avds", "status", "TestAVD", "--json")["standard"]
+        self.assertEqual(status["state"], "stale")
+        self.assertIn("source AVD configuration changed", status["reason"])
+        result = self.cli("session", "start", "Fallback", target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        session = json.loads(result.stdout)
+        try:
+            self.assertEqual(session["androidBoot"]["outcome"], "coldFallback")
+            self.assertIn("source AVD configuration changed", result.stderr)
+            self.assertIn("-no-snapshot-load", json.loads(probe.read_text())["args"])
+        finally:
+            self.output("session", "close", session["id"])
+
+        sdk = Path(self.env["ANDROID_HOME"])
+        (sdk / "system-images" / "test" / "system.img").write_bytes(b"Updated image")
+        status = self.output("avds", "status", "TestAVD", "--json")["standard"]
+        self.assertEqual(status["state"], "stale")
+        self.assertIn("system image changed", status["reason"])
+        (sdk / "emulator" / "source.properties").write_text("Pkg.BuildId=16970788\n")
+        status = self.output("avds", "status", "TestAVD", "--json")["standard"]
+        self.assertEqual(status["state"], "stale")
+        self.assertIn("Emulator changed", status["reason"])
+
+    def test_require_restore_fails_on_missing_or_rejected_snapshot(self):
+        _, original, probe, target = self.fake_android_sdk()
+        ram = original.with_name("ram.bin")
+        ram.unlink()
+        result = self.cli("session", "start", "--require-restore", "Missing", target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["androidBoot"]["outcome"], "coldFallback")
+        self.assertFalse(probe.exists())
+        ram.write_bytes(b"template RAM")
+        self.env["FAKE_EMULATOR_RESTORE_FAILURE"] = "1"
+        result = self.cli("session", "start", "--require-restore", "Rejected", target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["androidBoot"]["outcome"], "coldFallback")
+        self.assertIn("rejected", result.stderr)
+        self.assertEqual(self.output("capacity")["android"]["used"], 0)
+        self.assertFalse(Path(json.loads(probe.read_text())["avdHome"]).exists())
+
+    def await_idle(self, predicate, timeout=25):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if predicate():
+                return
+            time.sleep(0.05)
+        self.fail("Android idle condition was not reached")
+
+    def start_idle_android(self):
+        _, _, probe, target = self.fake_android_sdk()
+        marker = probe.with_name("paused")
+        self.env["FAKE_ANDROID_IDLE"] = str(marker)
+        self.env["DEVICES_TEST_ANDROID_IDLE_GRACE"] = "4"
+        session = self.output("session", "start", "Idle", target)
+        self.addCleanup(self.cli, "session", "close", session["id"])
+        return session["id"], session["members"][0]["id"], marker
+
+    def test_android_idle_respects_lease_display_and_agent_death(self):
+        session, device, marker = self.start_idle_android()
+        state = self.sessions / (session + ".json")
+        saved = json.loads(state.read_text())
+        time.sleep(6)
+        self.assertFalse(marker.exists(), "The live lease protects a hidden terminal")
+        child = subprocess.Popen(
+            [CLI, "session", "exec", session, "--", "/bin/sh", "-c", "echo $$; exec sleep 20"],
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        agent_child = int(child.stdout.readline())
+        def stop_agent_child():
+            try:
+                os.kill(agent_child, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        self.addCleanup(stop_agent_child)
+        saved = json.loads(state.read_text())
+        saved["leaseUntil"] = 1
+        replacement = state.with_suffix(".tmp")
+        replacement.write_text(json.dumps(saved))
+        replacement.replace(state)
+        time.sleep(1)
+        with open(self.sessions / ("agent-" + session + ".lock"), "rb") as lock:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertFalse(marker.exists(), "An agent protects an expired, hidden session")
+        child.kill()
+        child.wait(timeout=5)
+        self.await_idle(marker.exists)
+        self.assertFalse(marker.with_suffix(".bad").exists())
+
+    def test_android_idle_display_lock_and_operation_racing_pause(self):
+        session, device, marker = self.start_idle_android()
+        self.output("list", "--json")
+        use = next((self.state / "AndroidIdle").glob("*.use.lock"))
+        display = subprocess.Popen([sys.executable, "-c",
+            "import fcntl,sys,time; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_SH); print('visible',flush=True); time.sleep(60)",
+            str(use)], stdout=subprocess.PIPE)
+        self.addCleanup(display.stdout.close)
+        self.addCleanup(lambda: display.poll() is None and display.kill())
+        self.assertEqual(display.stdout.readline(), b"visible\n")
+        self.output("session", "release", session)
+        time.sleep(6)
+        self.assertFalse(marker.with_suffix(".pausing").exists(), "A displayed device must never start pausing")
+        display.kill()
+        display.wait(timeout=5)
+        self.await_idle(marker.with_suffix(".pausing").exists)
+        result = self.cli("screenshot", device, str(self.sessions / "screen.png"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.sessions / "screen.png").is_file())
+        self.assertFalse(marker.with_suffix(".bad").exists())
+
+    def test_android_idle_status_resume_and_opt_out(self):
+        session, device, marker = self.start_idle_android()
+        self.output("session", "release", session)
+        self.await_idle(marker.exists)
+        devices = self.output("list", "--json")["devices"]
+        self.assertEqual(next(row for row in devices if row["id"] == device)["state"], "Paused")
+        diagnostics = self.cli("diagnose", device)
+        self.assertIn("devices resume", json.loads(diagnostics.stdout)["error"])
+        self.output("session", "list")
+        self.assertTrue(marker.exists())
+        self.assertFalse(marker.with_suffix(".bad").exists())
+        result = self.cli("resume", device)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
+        self.output("session", "auto-pause", session, "off")
+        self.output("session", "release", session)
+        time.sleep(6)
+        self.assertFalse(marker.exists())
+
+    def test_android_idle_wait_and_close_when_paused(self):
+        session, device, marker = self.start_idle_android()
+        self.output("session", "release", session)
+        self.await_idle(marker.exists)
+        self.output("session", "wait", session)
+        self.assertFalse(marker.exists())
+        self.await_idle(marker.exists)
+        self.output("session", "renew", session)
+        self.assertFalse(marker.exists())
+        self.output("session", "release", session)
+        self.await_idle(marker.exists)
+        self.output("session", "close", session)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.output("capacity")["android"]["used"], 0)
+        self.assertFalse(marker.with_suffix(".bad").exists())
+
+    def test_android_idle_actions_restart_grace_after_lease_expires(self):
+        session, device, marker = self.start_idle_android()
+        state = self.sessions / (session + ".json")
+        saved = json.loads(state.read_text())
+        saved["leaseUntil"] = 1
+        replacement = state.with_suffix(".tmp")
+        replacement.write_text(json.dumps(saved))
+        replacement.replace(state)
+        self.await_idle(marker.exists)
+
+        self.env["FAKE_ANDROID_IDLE_LAUNCH_DELAY"] = "2"
+        launch = self.cli("launch", device, "com.example.fixture")
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        attempted = marker.with_suffix(".pausing")
+        attempted.unlink()
+        time.sleep(2.5)
+        self.assertFalse(marker.exists())
+        self.assertFalse(attempted.exists(), "Launch completion must start a new grace period")
+
+        shot = self.cli("screenshot", device, str(self.sessions / "second.png"))
+        self.assertEqual(shot.returncode, 0, shot.stderr)
+        time.sleep(2.5)
+        self.assertFalse(attempted.exists(), "The next operation must extend the grace period")
+        self.await_idle(marker.exists)
+        self.assertFalse(marker.with_suffix(".bad").exists())
+
+    def test_android_idle_lease_uses_uptime_when_wall_time_disagrees(self):
+        session, _, marker = self.start_idle_android()
+        state = self.sessions / (session + ".json")
+        saved = json.loads(state.read_text())
+        self.assertGreater(saved["leaseUntil"], time.time() - 978307200)
+        self.assertEqual(saved["androidLeaseTime"]["date"], saved["leaseUntil"])
+        saved["androidLeaseTime"]["uptime"] = 0
+        replacement = state.with_suffix(".tmp")
+        replacement.write_text(json.dumps(saved))
+        replacement.replace(state)
+        self.await_idle(marker.exists)
+
+    def test_android_idle_shutdown_when_paused(self):
+        session, device, marker = self.start_idle_android()
+        self.output("session", "release", session)
+        self.await_idle(marker.exists)
+        result = self.cli("shutdown", device)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.await_idle(lambda: self.output("capacity")["android"]["used"] == 0)
+        self.assertFalse(marker.exists())
+        self.assertFalse(marker.with_suffix(".bad").exists())
 
     def test_interrupted_android_start_checks_ownership_before_cleanup(self):
         _, original, probe, target = self.fake_android_sdk()

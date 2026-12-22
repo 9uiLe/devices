@@ -9,7 +9,9 @@ struct AndroidSessionAVD {
         ManagedDevices.directory.appending(path: "AndroidSessions/\(id.uuidString)")
     }
 
-    static func prepare(_ name: String, session: UUID, fullHD: Bool) throws -> Self {
+    static func source(for name: String) throws -> URL {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+              !name.contains(where: \.isNewline) else { throw DeviceError("Invalid AVD name.") }
         let env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let roots = [env["ANDROID_AVD_HOME"], env["ANDROID_EMULATOR_HOME"].map { $0 + "/avd" },
@@ -18,7 +20,7 @@ struct AndroidSessionAVD {
         guard let source = roots.compactMap({ $0 }).first(where: {
             FileManager.default.fileExists(atPath: $0 + "/" + name + ".ini")
         }) else { throw DeviceError("Cannot locate the template for AVD '\(name)'.") }
-        return try Self(name: name, source: URL(filePath: source), home: directory(for: session), fullHD: fullHD)
+        return URL(filePath: source)
     }
 
     init(name: String, source: URL, home: URL, fullHD: Bool) throws {
@@ -71,7 +73,7 @@ struct AndroidSessionAVD {
         }
     }
 
-    private static func hasSnapshot(in copy: URL, fullHD: Bool) -> Bool {
+    static func hasSnapshot(in copy: URL, fullHD: Bool) -> Bool {
         let snapshot = copy.appending(path: "snapshots/default_boot")
         for file in ["snapshot.pb", "ram.bin"] {
             let info = try? snapshot.appending(path: file).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
@@ -83,7 +85,7 @@ struct AndroidSessionAVD {
             && hardware?["hw.lcd.density"] == "480"
     }
 
-    private static func settings(_ url: URL) throws -> [String: String] {
+    static func settings(_ url: URL) throws -> [String: String] {
         var settings = [String: String]()
         for line in try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline) {
             guard let separator = line.firstIndex(of: "=") else { continue }

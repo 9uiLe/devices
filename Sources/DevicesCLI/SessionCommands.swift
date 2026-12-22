@@ -14,6 +14,12 @@ private func startWatcher(_ command: String, _ id: UUID) throws {
     try watcher.run()
 }
 
+func ensureAndroidIdleWatcher(_ session: DeviceSession) {
+    guard session.watchesAndroidIdle else { return }
+    do { try startWatcher("_watch-android-idle", session.id) }
+    catch { printError("Android auto-pause watcher could not start: \(error.localizedDescription)") }
+}
+
 func runSession(_ arguments: [String]) throws {
     switch arguments.first {
     case "preboot":
@@ -51,6 +57,9 @@ func runSession(_ arguments: [String]) throws {
     case "_watch-preboot" where arguments.count == 2:
         guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Invalid reservation.") }
         try DeviceSessions.supervisePreboot(id)
+    case "_watch-android-idle" where arguments.count == 2:
+        guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Invalid session.") }
+        try DeviceSessions.superviseAndroidIdle(id)
     case "_watch-wallpaper" where arguments.count == 2:
         guard let id = UUID(uuidString: arguments[1]) else { throw CLIError(message: "Invalid session.") }
         try DeviceSessions.finishWallpaperSetup(id)
@@ -59,6 +68,7 @@ func runSession(_ arguments: [String]) throws {
         var slim = false
         var androidFullHD = false
         var androidCold = false
+        var androidRequireRestore = false
         var keeping: Set<SimulatorSlim.Group>?
         while let option = values.first, option.hasPrefix("--"), option != "--name" {
             values = values.dropFirst()
@@ -69,6 +79,8 @@ func runSession(_ arguments: [String]) throws {
                 androidFullHD = true
             case "--cold" where !androidCold:
                 androidCold = true
+            case "--require-restore" where !androidRequireRestore:
+                androidRequireRestore = true
             case "--keep" where keeping == nil:
                 guard let list = values.first, !list.hasPrefix("--") else {
                     throw CLIError(message: "Provide a comma-separated list of groups after --keep.")
@@ -102,13 +114,18 @@ func runSession(_ arguments: [String]) throws {
         }
         let session = try DeviceSessions.start(
             name: name, targets: targets, slimKeeping: slim ? keeping ?? [] : nil,
-            androidFullHD: androidFullHD, androidCold: androidCold
+            androidFullHD: androidFullHD, androidCold: androidCold, androidRequireRestore: androidRequireRestore
         )
         if session.startup == .submitted, session.slim?.wallpaperSetupPending == true {
             do { try startWatcher("_watch-wallpaper", session.id) }
             catch { try DeviceSessions.finishWallpaperSetup(session.id) }
         }
+        ensureAndroidIdleWatcher(session)
         try printJSON(session)
+        if let boot = session.androidBoot, let reason = boot.reason,
+           boot.outcome == .coldFallback || boot.outcome == .unknown {
+            printError(boot.outcome == .coldFallback ? "Android cold boot: \(reason)" : "Android boot: \(reason)")
+        }
         if case .failed(let errors) = session.startup { throw CLIError(message: errors.joined(separator: "\n")) }
     case "list" where arguments.count == 1:
         try DeviceSessions.reapExpiredPreboots()
@@ -123,8 +140,17 @@ func runSession(_ arguments: [String]) throws {
                 try printJSON(DeviceSessions.waitUntilReady(id) { signals.withLock { $0.received != nil } })
             }
         } else {
-            try printJSON(DeviceSessions.waitUntilReady(id))
+            let session = try DeviceSessions.waitUntilReady(id)
+            ensureAndroidIdleWatcher(session)
+            try printJSON(session)
         }
+    case "auto-pause" where arguments.count == 3:
+        guard let id = UUID(uuidString: arguments[1]), ["on", "off"].contains(arguments[2]) else {
+            throw CLIError(message: "Usage: devices session auto-pause <session-id> <on|off>")
+        }
+        let session = try DeviceSessions.setAndroidAutoPause(id, enabled: arguments[2] == "on")
+        ensureAndroidIdleWatcher(session)
+        try printJSON(session)
     case "exec", "e2e":
         let e2e = arguments[0] == "e2e"
         let record = e2e && arguments.count >= 4 && arguments[2] == "--record"
@@ -137,6 +163,7 @@ func runSession(_ arguments: [String]) throws {
         guard let id = UUID(uuidString: arguments[1]), !command[0].hasPrefix("-"), !command[0].contains("=") else {
             throw CLIError(message: "Enter a session ID and a command to run.")
         }
+        ensureAndroidIdleWatcher(try DeviceSessions.load(id))
         let status = try withSessionCommandSignals(e2e: e2e) { signals in
             let run: (DeviceSession) throws -> Int32 = { session in
                 func launch() throws -> Int32 {
@@ -163,8 +190,10 @@ func runSession(_ arguments: [String]) throws {
         }
         switch arguments[0] {
         case "cancel": try printJSON(DeviceSessions.cancelPreboot(id))
-        case "renew": try printJSON(DeviceSessions.renew(id))
-        case "release": try printJSON(DeviceSessions.release(id))
+        case "renew", "release":
+            let session = arguments[0] == "renew" ? try DeviceSessions.renew(id) : try DeviceSessions.release(id)
+            ensureAndroidIdleWatcher(session)
+            try printJSON(session)
         default: try printJSON(DeviceSessions.closeSession(id))
         }
     default:

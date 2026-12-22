@@ -112,6 +112,7 @@ extension Devices {
                              developerDirectory: device.platform == .simulator ? SimulatorFrames.developerDirectory : nil,
                              runtime: runtime)
         }
+        if device.state == AndroidIdle.pausedState { return result(AndroidIdle.resumeHint) }
         guard device.isReady else { return result("Device is not ready (\(device.state)).") }
         do {
             try ManagedDevices.require(device)
@@ -124,6 +125,14 @@ extension Devices {
                 checks.merge(report.checks) { _, new in new }
                 return result(report.error)
             case .android:
+                guard let instance = try ManagedDevices.connectedEmulators()[device.identifier] else {
+                    throw DeviceError("The Android emulator is no longer running.")
+                }
+                let idle = AndroidIdle(serial: device.identifier, instance: instance)
+                guard let read = try idle.acquire(wait: false, recordsActivity: false), !idle.isPaused else {
+                    return result(AndroidIdle.resumeHint)
+                }
+                defer { withExtendedLifetime(read) {} }
                 guard let adb = androidExecutable else { throw DeviceError("adb was not found.") }
                 let data = try RustCore.call(.probe(executable: adb.path, arguments: [
                     "-s", device.identifier, "shell", "getprop sys.boot_completed; dumpsys input",

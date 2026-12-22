@@ -10,6 +10,7 @@ enum ManagedDevices {
         var ready = false
         var fullHD: Bool?
         var sessionID: UUID?
+        var preparingSnapshot: Bool?
 
         init(pid: Int32, avd: String) throws {
             guard let process = Self.process(pid) else { throw DeviceError("The Android emulator already exited.") }
@@ -82,7 +83,7 @@ enum ManagedDevices {
     }
 
     static func connectedEmulators() throws -> [String: AndroidInstance] {
-        try runningEmulators().filter { $0.value.ready && $0.value.ownsConsole($0.key) }
+        try runningEmulators().filter { $0.value.preparingSnapshot != true && $0.value.ready && $0.value.ownsConsole($0.key) }
     }
 
     static func saveEmulator(_ instance: AndroidInstance, serial: String) throws {
@@ -99,7 +100,7 @@ enum ManagedDevices {
             managed = UUID(uuidString: device.identifier).map(ids.contains) ?? false
         case .android:
             let instance = try runningEmulators()[device.identifier]
-            managed = instance?.ready == true && instance?.ownsConsole(device.identifier) == true
+            managed = instance?.preparingSnapshot != true && instance?.ready == true && instance?.ownsConsole(device.identifier) == true
         }
         guard managed else { throw DeviceError("Device '\(device.id)' is not managed by Devices. Run 'devices list'.") }
     }
