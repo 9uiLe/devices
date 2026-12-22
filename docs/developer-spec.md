@@ -24,7 +24,7 @@ CLI で作ったセッションがサイドバーに表示されます。ペア�
 - `add both` の途中で失敗した場合も、追加済みの端末 ID は `ios` または `android` に出力されます。再実行前に `devices list` で再利用できる端末を確認してください。
 - `session start` の起動要求が失敗しても、セッションの確保は残ります。`startup.failed` を確認し、作業を中止する場合は出力された `id` で `session close` を実行してください。端末を使うコマンドの前には `session wait` で起動完了を確認してください。
 - `session exec` は子プロセスの終了コードを返します。子プロセスの Devices CLI は割り当て済みの端末だけを一覧に表示し、他の端末への操作は一括操作も含めて拒否します。セッション外の CLI や直接呼び出した外部ツールにはこの制限はありません。
-- `session release` と期限切れはエージェントの利用状態だけを変えます。`session close` は端末を消去せずにセッションを終了します。実行中の `session exec` がある場合は終了できません。
+- `session release` と期限切れはエージェントの利用状態だけを変えます。`session close` はセッションを終了し、専用 Android の作業コピーを破棄します（[終了時の扱い](sessions.md#確保と終了)）。実行中の `session exec` がある場合は終了できません。
 - `batch` は指定順の結果を返し、一台でも操作を完了できなければ非ゼロで終了します。`outcome.unavailable` は実行前に停止したことを、`outcome.failed` は実行したプロセスがエラーを返したことを示します。再実行前に端末の実際の状態を確認してください。
 
 CLI の `record` は `.mp4` のファイル名を要求します。固定ツールチェーンの iOS 27.0 シミュレータで 1 秒録画したとき、出力の実際のコンテナは QuickTime でした。macOS アプリの録画ボタンは別の録画経路を使います。
@@ -38,4 +38,4 @@ CLI の `record` は `.mp4` のファイル名を要求します。固定ツー�
 | CLI とセッション | [CLI](../Sources/DevicesCLI/main.swift)、[セッション](../Sources/DevicesCore/DeviceSessions.swift) |
 | 端末の照合、操作、描画 | [構成と設計判断](architecture.md) |
 | ビルド環境と固定バージョン | [Nix 環境](../flake.nix)、[ツールチェーン検査](../scripts/check-toolchain.sh) |
-| E2E の実行 | [README の手順](../README.md#端末操作の-e2e-を実行する)、[実行環境と導入記録](e2e-adoption.md) |
+| E2E の実行 | [E2E の手順](e2e.md#端末操作の-e2e-を実行する)、[実行環境と導入記録](e2e-adoption.md) |
