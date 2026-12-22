@@ -117,7 +117,11 @@ final class PreviewInput {
                 }
                 let lease = try sessionID.flatMap { try DeviceSessions.acquireManualInput($0) }
                 guard sessionID == nil || lease != nil else { continue }
-                defer { withExtendedLifetime(lease) {} }
+                let androidUse = try Devices.beginAndroidUse(device, sessionID: sessionID)
+                defer {
+                    withExtendedLifetime(lease) {}
+                    withExtendedLifetime(androidUse) {}
+                }
                 let session: LiveTouch
                 do {
                     if cached?.canReuse == false { cached = nil }

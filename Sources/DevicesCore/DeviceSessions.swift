@@ -11,6 +11,11 @@ public struct DeviceSession: Codable, Identifiable, Equatable, Sendable {
     public fileprivate(set) var leaseUntil: Date?
     public fileprivate(set) var closedAt: Date?
     public fileprivate(set) var startup: Startup
+    public fileprivate(set) var androidBoot: AndroidBoot?
+    public fileprivate(set) var androidAutoPause: Bool?
+    fileprivate var androidReleasedAt: Date?
+    fileprivate var androidLeaseTime: AndroidIdle.LeaseTime?
+    fileprivate var androidOwner: AndroidIdle.Generation?
     public fileprivate(set) var hasAgentCommand: Bool?
     public fileprivate(set) var hasE2ECommand: Bool?
     public fileprivate(set) var slim: Slim?
@@ -64,7 +69,27 @@ public struct DeviceSession: Codable, Identifiable, Equatable, Sendable {
 
     public var assignment: Assignment? { Assignment(members) }
 
+    public var watchesAndroidIdle: Bool {
+        startup == .submitted && closedAt == nil && androidAutoPause != false && members.contains { $0.platform == .android }
+    }
+
+    func matchesAndroidGeneration(_ instance: ManagedDevices.AndroidInstance) -> Bool {
+        if let androidOwner { return AndroidIdle.Generation(instance) == androidOwner }
+        if ownsAndroidAVD == true { return instance.sessionID == id }
+        let start = Double(instance.startSeconds) + Double(instance.startMicroseconds) / 1_000_000
+        return start <= createdAt.timeIntervalSince1970
+    }
+
     public var isInUse: Bool { hasAgentCommand == true || (leaseUntil.map { $0 > .now } ?? false) }
+
+    fileprivate mutating func setLease(for duration: TimeInterval?) {
+        let now = Date.now
+        leaseUntil = duration.map { now.addingTimeInterval($0) }
+        if members.contains(where: { $0.platform == .android }) {
+            androidReleasedAt = duration == nil ? now : nil
+            androidLeaseTime = .init(date: leaseUntil ?? now, uptime: AndroidIdle.uptime + (duration ?? 0))
+        }
+    }
 
     public func group() -> DeviceGroup {
         DeviceGroup(name: name, members: members)
@@ -141,7 +166,8 @@ public enum DeviceSessions {
     }
 
     public static func start(name: String, targets: [String], slimKeeping: Set<SimulatorSlim.Group>? = nil,
-                             androidFullHD: Bool = false, androidCold: Bool = false) throws -> DeviceSession {
+                             androidFullHD: Bool = false, androidCold: Bool = false,
+                             androidRequireRestore: Bool = false) throws -> DeviceSession {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DeviceError("Enter a session name.") }
         let invalidAssignment = DeviceError("A session requires one iOS simulator, one Android emulator, or one of each.")
@@ -152,6 +178,9 @@ public enum DeviceSessions {
         if slimKeeping != nil, targets.contains("simulator:auto") {
             throw DeviceError("simulator:auto reuses an existing simulator and cannot be combined with --slim.")
         }
+        if androidRequireRestore && (androidCold || !targets.contains(where: { $0.hasPrefix("avd:") })) {
+            throw DeviceError("--require-restore requires an avd: template and cannot be combined with --cold.")
+        }
         if (androidFullHD || androidCold) && !targets.contains(where: { $0.hasPrefix("avd:") }) {
             throw DeviceError("--full-hd and --cold require an avd: template.")
         }
@@ -161,7 +190,8 @@ public enum DeviceSessions {
         let id = UUID()
         defer { notify_post(changeNotification) }
         return try locked("agent-\(id.uuidString)") {
-            try start(id: id, name: name, slimKeeping: slimKeeping, androidCold: androidCold) { claimed in
+            try start(id: id, name: name, slimKeeping: slimKeeping, androidCold: androidCold,
+                      androidRequireRestore: androidRequireRestore) { claimed in
                 let requested = try targets.map { target -> Destination in
                     if target == "simulator:auto" {
                         return .existing(try reusableSimulator(in: inventory, excluding: claimed))
@@ -175,7 +205,7 @@ public enum DeviceSessions {
     }
 
     private static func start(id: UUID, name: String, slimKeeping: Set<SimulatorSlim.Group>?, androidCold: Bool,
-                              resolve: (Set<Device.ID>) throws -> [Destination]) throws -> DeviceSession {
+                              androidRequireRestore: Bool, resolve: (Set<Device.ID>) throws -> [Destination]) throws -> DeviceSession {
         let (session, destinations) = try locked("claims") {
             let claimed = Set(try list().flatMap { $0.members.map(\.id) })
             let requested = try resolve(claimed)
@@ -201,16 +231,17 @@ public enum DeviceSessions {
                 }
             }
             let now = Date.now
-            let session = DeviceSession(id: id, name: name, members: destinations.map(\.member), createdAt: now,
-                                        leaseUntil: now.addingTimeInterval(leaseDuration), startup: .requesting, slim: slim,
+            var session = DeviceSession(id: id, name: name, members: destinations.map(\.member), createdAt: now,
+                                        startup: .requesting, slim: slim,
                                         ownsAndroidAVD: destinations.contains(where: \.isTemplate) ? true : nil,
                                         usesManagedDevices: true)
+            session.setLease(for: leaseDuration)
             try save(session)
             return (session, destinations)
         }
         notify_post(changeNotification)
 
-        let results = OSAllocatedUnfairLock(initialState: (failures: [Int: String](), unloaded: [String]?.none))
+        let results = OSAllocatedUnfairLock(initialState: (failures: [Int: String](), unloaded: [String]?.none, boot: AndroidBoot?.none))
         DispatchQueue.concurrentPerform(iterations: destinations.count) { index in
             do {
                 let destination = destinations[index]
@@ -219,7 +250,13 @@ public enum DeviceSessions {
                     let unloaded = try SimulatorSlim.start(dedicated, in: session)
                     results.withLock { $0.unloaded = unloaded }
                 } else {
-                    try destination.start(session: session.id, cold: androidCold)
+                    if let boot = try destination.start(session: session.id, cold: androidCold,
+                                                        requireRestore: androidRequireRestore) {
+                        results.withLock { $0.boot = boot }
+                        if androidRequireRestore && boot.outcome != .restored {
+                            throw DeviceError(boot.reason ?? "The Android snapshot was not restored.")
+                        }
+                    }
                 }
             } catch {
                 results.withLock { $0.failures[index] = "\(session.members[index].name): \(error.localizedDescription)" }
@@ -235,9 +272,15 @@ public enum DeviceSessions {
             return try locked("claims") {
                 var current = try load(session.id)
                 current.startup = errors.isEmpty ? .submitted : .failed(errors)
+                current.androidBoot = result.boot
+                if errors.isEmpty, let member = current.members.first(where: { $0.platform == .android }),
+                   let device = try androidDevice(in: current),
+                   let instance = try ManagedDevices.runningEmulators()[device.identifier], instance.avd == member.name {
+                    current.androidOwner = AndroidIdle.Generation(instance)
+                }
                 if current.slim != nil {
                     current.slim?.unloaded = errors.isEmpty ? result.unloaded : nil
-                    current.leaseUntil = .now.addingTimeInterval(leaseDuration)
+                    current.setLease(for: leaseDuration)
                 }
                 try save(current)
                 return current
@@ -474,6 +517,8 @@ public enum DeviceSessions {
     public static func waitUntilReady(_ id: UUID, isCancelled: () -> Bool = { false }) throws -> DeviceSession {
         let deadline = ContinuousClock.now + .seconds(180)
         var bootChecked: Set<Device.ID> = []
+        var androidUse: AndroidUse?
+        defer { withExtendedLifetime(androidUse) {} }
         var issue = ""
         while ContinuousClock.now < deadline {
             let session = try load(id)
@@ -496,6 +541,7 @@ public enum DeviceSessions {
                     try finishWallpaperSetup(id)
                     continue
                 }
+                if androidUse == nil { androidUse = try beginAndroidUse(session) }
                 let inventory = Devices.inventory()
                 let ready = session.members.compactMap { member in
                     inventory.devices.first { member.matches($0) && $0.isReady }
@@ -516,14 +562,21 @@ public enum DeviceSessions {
     }
 
     public static func renew(_ id: UUID) throws -> DeviceSession {
+        let use = try beginAndroidUse(load(id))
+        return try withExtendedLifetime(use) { try extendLease(id) }
+    }
+
+    private static func extendLease(_ id: UUID) throws -> DeviceSession {
         let renewed = try locked("claims") {
             var session = try load(id)
             guard session.preboot == nil else { throw DeviceError("Run 'devices session wait' to use a preboot reservation.") }
-            session.leaseUntil = .now.addingTimeInterval(leaseDuration)
+            guard session.closedAt == nil else { throw DeviceError("This session is closed.") }
+            session.setLease(for: leaseDuration)
             try save(session)
             return session
         }
         notify_post(changeNotification)
+        AndroidIdle.signal()
         return renewed
     }
 
@@ -531,6 +584,7 @@ public enum DeviceSessions {
         if try load(id).preboot != nil { return try cancelPreboot(id) }
         let released = try locked("agent-\(id.uuidString)", wait: false) { try endLease(id) }
         notify_post(changeNotification)
+        AndroidIdle.signal()
         return released
     }
 
@@ -550,6 +604,8 @@ public enum DeviceSessions {
                     Date.now.timeIntervalSince(session.createdAt) >= leaseDuration else {
                 throw DeviceError("Wait for the startup request to finish before closing this session.")
             }
+            let use = try beginAndroidUse(session)
+            defer { withExtendedLifetime(use) {} }
             if session.slim?.wallpaperSetupPending == true {
                 return try locked("wallpaper-\(id.uuidString)") {
                     try shutdownDedicatedDevices(load(id))
@@ -560,6 +616,7 @@ public enum DeviceSessions {
             return try markClosed(id)
         }
         notify_post(changeNotification)
+        AndroidIdle.signal()
         return closed
     }
 
@@ -598,12 +655,7 @@ public enum DeviceSessions {
             guard member.id == "android:" + serial, instance.avd == member.name else {
                 throw DeviceError("The Android session owner changed.")
             }
-            if instance.isRunning && kill(instance.pid, SIGTERM) != 0 && errno != ESRCH {
-                throw POSIXError(.init(rawValue: errno) ?? .EIO)
-            }
-            let deadline = ContinuousClock.now + .seconds(25)
-            while instance.isRunning && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.1) }
-            guard !instance.isRunning else { throw DeviceError("The session emulator is still shutting down. Retry close.") }
+            try Devices.stopAndroid(instance)
         }
         let home = AndroidSessionAVD.directory(for: session.id)
         if FileManager.default.fileExists(atPath: home.path) { try FileManager.default.removeItem(at: home) }
@@ -622,7 +674,7 @@ public enum DeviceSessions {
     private static func endLease(_ id: UUID) throws -> DeviceSession {
         try locked("claims") {
             var session = try load(id)
-            session.leaseUntil = nil
+            session.setLease(for: nil)
             try save(session)
             return session
         }
@@ -676,12 +728,17 @@ public enum DeviceSessions {
     }
 
     public static func withAgent<T>(_ id: UUID, _ operation: (DeviceSession) throws -> T) throws -> T {
-        defer { notify_post(changeNotification) }
+        defer {
+            notify_post(changeNotification)
+            AndroidIdle.signal()
+        }
         return try locked("agent-\(id.uuidString)", wait: false) {
-            let session = try renew(id)
+            let use = try beginAndroidUse(load(id))
+            defer { withExtendedLifetime(use) {} }
+            let session = try extendLease(id)
             let queue = DispatchQueue(label: "devices.session.lease")
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.setEventHandler { _ = try? renew(id) }
+            timer.setEventHandler { _ = try? extendLease(id) }
             timer.schedule(deadline: .now() + .seconds(30), repeating: .seconds(30))
             timer.resume()
             defer {
@@ -691,6 +748,129 @@ public enum DeviceSessions {
                 }
             }
             return try operation(session)
+        }
+    }
+
+    private static func androidDevice(in session: DeviceSession) throws -> Device? {
+        guard let member = session.members.first(where: { $0.platform == .android }) else { return nil }
+        let device = try Devices.parseDeviceID(member.id)
+        guard let instance = try ManagedDevices.connectedEmulators()[device.identifier], instance.avd == member.name,
+              session.matchesAndroidGeneration(instance) else { return nil }
+        return Device(identifier: device.identifier, name: member.name, platform: .android, state: "device", isReady: true)
+    }
+
+    private static func beginAndroidUse(_ session: DeviceSession) throws -> AndroidUse? {
+        guard let device = try androidDevice(in: session) else { return nil }
+        return try Devices.beginAndroidUse(device, sessionID: session.id)
+    }
+
+    public static func resumeAndroid(_ device: Device) throws -> DeviceSession {
+        guard device.platform == .android,
+              let session = try list().first(where: { $0.members.contains(where: { $0.matches(device) }) }) else {
+            throw DeviceError("Resume requires an Android emulator assigned to an open session.")
+        }
+        let use = try Devices.beginAndroidUse(device, sessionID: session.id, forceResume: true)
+        return try withExtendedLifetime(use) { try extendLease(session.id) }
+    }
+
+    public static func setAndroidAutoPause(_ id: UUID, enabled: Bool) throws -> DeviceSession {
+        let session = try load(id)
+        guard session.closedAt == nil, session.members.contains(where: { $0.platform == .android }) else {
+            throw DeviceError("Auto-pause requires an open Android session.")
+        }
+        let use = try beginAndroidUse(session)
+        defer { withExtendedLifetime(use) {} }
+        let updated = try locked("claims") {
+            var current = try load(id)
+            guard current.closedAt == nil else { throw DeviceError("This session is closed.") }
+            current.androidAutoPause = enabled
+            try save(current)
+            return current
+        }
+        AndroidIdle.signal()
+        return updated
+    }
+
+    public static func superviseAndroidIdle(_ id: UUID) throws {
+        try withDeviceFileLock(at: directory.appending(path: "android-watch-\(id.uuidString).lock"), wait: false) {
+            guard let session = try list().first(where: { $0.id == id }), let device = try androidDevice(in: session),
+                  let instance = try ManagedDevices.connectedEmulators()[device.identifier] else { return }
+            let idle = AndroidIdle(serial: device.identifier, instance: instance)
+            let wake = DispatchSemaphore(value: 0)
+            let queue = DispatchQueue.global(qos: .utility)
+            var token: Int32 = 0
+            let registration = notify_register_dispatch(AndroidIdle.notification, &token, queue) { _ in wake.signal() }
+            defer { if registration == NOTIFY_STATUS_OK { notify_cancel(token) } }
+
+            func watchDirectory(_ url: URL) throws -> any DispatchSourceFileSystemObject {
+                let fd = open(url.path, O_EVTONLY | O_CLOEXEC)
+                guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+                let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: queue)
+                source.setEventHandler { wake.signal() }
+                source.setCancelHandler { close(fd) }
+                source.activate()
+                return source
+            }
+            let sessionWrites = try watchDirectory(directory)
+            defer { sessionWrites.cancel() }
+            try FileManager.default.createDirectory(at: AndroidIdle.directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let pauseChanges = try watchDirectory(AndroidIdle.directory)
+            defer { pauseChanges.cancel() }
+            let exit = DispatchSource.makeProcessSource(identifier: instance.pid, eventMask: .exit, queue: queue)
+            exit.setEventHandler { wake.signal() }
+            exit.activate()
+            defer { exit.cancel() }
+
+            var legacyLeaseTime: AndroidIdle.LeaseTime?
+            func remainingGrace(_ session: DeviceSession) throws -> TimeInterval {
+                let source = [session.leaseUntil, session.androidReleasedAt].compactMap { $0 }.max() ?? session.createdAt
+                let uptime = AndroidIdle.uptime
+                let leaseUptime: TimeInterval
+                if let anchor = session.androidLeaseTime, anchor.date == source {
+                    leaseUptime = anchor.uptime
+                } else {
+                    // Older records have only a wall clock date. Convert each value once so clock changes cannot keep extending it.
+                    if legacyLeaseTime?.date != source {
+                        let remaining = min(source.timeIntervalSinceNow, leaseDuration)
+                        legacyLeaseTime = .init(date: source, uptime: uptime + remaining)
+                    }
+                    leaseUptime = legacyLeaseTime?.uptime ?? uptime
+                }
+                return max(leaseUptime, try idle.lastActivity()) + AndroidIdle.grace - uptime
+            }
+
+            var confirmedPause = false
+            while instance.isRunning {
+                guard let current = try list().first(where: { $0.id == id }),
+                      current.members.contains(where: { $0.matches(device) }) else { return }
+                var delay: TimeInterval = 60
+                if current.watchesAndroidIdle {
+                    let remaining = try remainingGrace(current)
+                    if remaining > 0 {
+                        delay = remaining
+                    } else if !confirmedPause || !idle.isPaused {
+                        delay = 10
+                        do {
+                            try withDeviceFileLock(at: idle.useLock, wait: false) {
+                                guard let latest = try list().first(where: { $0.id == id }), latest.watchesAndroidIdle,
+                                      latest.members.contains(where: { $0.matches(device) }),
+                                      latest.matchesAndroidGeneration(instance), latest.hasAgentCommand != true,
+                                      try remainingGrace(latest) <= 0,
+                                      instance.ownsConsole(device.identifier) else { return }
+                                try idle.pause()
+                                confirmedPause = true
+                                delay = 60
+                            }
+                        } catch DeviceFileLockError.busy {
+                            // The owner may have died without a notification. Recheck only after the lease has expired.
+                        } catch {
+                            confirmedPause = false
+                        }
+                    }
+                }
+                _ = wake.wait(timeout: .now() + delay)
+            }
         }
     }
 
@@ -730,7 +910,7 @@ public enum DeviceSessions {
         }
     }
 
-    fileprivate static func bootLog(_ id: String) throws -> URL {
+    static func bootLog(_ id: String) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         return directory.appending(path: id).appendingPathExtension("log")
@@ -784,13 +964,15 @@ public enum DeviceSessions {
             }
         }
 
-        func start(session: UUID, cold: Bool) throws {
+        func start(session: UUID, cold: Bool, requireRestore: Bool) throws -> AndroidBoot? {
             switch self {
             case .existing(let device):
                 try ManagedDevices.require(device)
                 if device.canBoot { try Devices.boot(device, wait: false) }
+                return nil
             case .template(let device, let fullHD):
-                try Devices.bootAndroid(id: device.id, avd: device.name, cold: cold, fullHD: fullHD, session: session)
+                return try Devices.startAndroidSession(device, session: session, fullHD: fullHD,
+                                                       cold: cold, requireRestore: requireRestore)
             }
         }
     }
@@ -879,7 +1061,8 @@ public extension Devices {
         case .simulator:
             try shutdownSimulator(device.identifier, state: device.state)
         case .android:
-            try android(device, ["emu", "kill"])
+            let use = try beginAndroidUse(device)
+            _ = try withExtendedLifetime(use) { try android(device, ["emu", "kill"]) }
         }
     }
 
@@ -906,7 +1089,16 @@ public extension Devices {
         return Device(identifier: device.identifier, name: avd, platform: .android, state: "Booting", isReady: false)
     }
 
-    private static func androidEmulator() throws -> String {
+    internal static func stopAndroid(_ instance: ManagedDevices.AndroidInstance) throws {
+        if instance.isRunning && kill(instance.pid, SIGTERM) != 0 && errno != ESRCH {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        let deadline = ContinuousClock.now + .seconds(25)
+        while instance.isRunning && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.1) }
+        guard !instance.isRunning else { throw DeviceError("The session emulator is still shutting down. Retry after it stops.") }
+    }
+
+    static func androidEmulator() throws -> String {
         let environment = ProcessInfo.processInfo.environment
         guard let sdk = environment["ANDROID_HOME"] ?? environment["ANDROID_SDK_ROOT"], sdk.hasPrefix("/") else {
             throw DeviceError("Enter the Devices Nix Android shell to use the Android Emulator.")
@@ -938,7 +1130,7 @@ public extension Devices {
         return String(decoding: names, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
     }
 
-    fileprivate static func portInUse(_ port: String) -> Bool {
+    static func portInUse(_ port: String) -> Bool {
         let output = try? RustCore.call(.run(executable: "/usr/sbin/lsof", arguments:
             ["-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]))
         return output?.isEmpty == false
@@ -954,10 +1146,11 @@ public extension Devices {
     }
 
     static func bootAndroid(id: Device.ID, avd: String, cold: Bool = false, fullHD: Bool = false) throws {
-        try bootAndroid(id: id, avd: avd, cold: cold, fullHD: fullHD, session: nil)
+        try bootAndroid(id: id, avd: avd, cold: cold, fullHD: fullHD, session: nil, workspace: nil)
     }
 
-    fileprivate static func bootAndroid(id: Device.ID, avd: String, cold: Bool, fullHD: Bool, session: UUID?) throws {
+    internal static func bootAndroid(id: Device.ID, avd: String, cold: Bool, fullHD: Bool, session: UUID?,
+                            workspace: AndroidSessionAVD?, preparing: Bool = false) throws {
         let device = try androidBootTarget(id: id, avd: avd)
         let port = String(device.identifier.dropFirst("emulator-".count))
         let emulator = try androidEmulator()
@@ -980,10 +1173,9 @@ public extension Devices {
             }
             throw DeviceError("The emulator console did not start. See \(log.path).")
         }
-        let workspace = try session.map { try AndroidSessionAVD.prepare(avd, session: $0, fullHD: fullHD) }
         try DeviceCapacity.withLock(.android) {
             if let current = try ManagedDevices.runningEmulators()[device.identifier] {
-                guard session == nil else { throw DeviceError("Port \(port) is already in use. Choose a free port.") }
+                guard session == nil, current.preparingSnapshot != true else { throw DeviceError("Port \(port) is already in use. Choose a free port.") }
                 guard current.avd == avd else { throw DeviceError("Port \(port) already belongs to AVD '\(current.avd)'.") }
                 if fullHD && current.fullHD != true {
                     throw DeviceError("Choose a free port or shut down \(id) before requesting Full HD.")
@@ -994,18 +1186,19 @@ public extension Devices {
                 }
                 return
             }
-            guard !portInUse(port) else { throw DeviceError("Port \(port) is in use outside Devices. Choose a different port.") }
+            guard !portInUse(port), !preparing || !portInUse(String((Int(port) ?? 0) + 1)) else { throw DeviceError("Port \(port) is in use outside Devices. Choose a different port.") }
             try DeviceCapacity.requireSlot(.android)
             guard try androidAVDs(using: emulator).contains(avd) else {
                 throw DeviceError("AVD '\(avd)' was not found. Run 'devices avds'.")
             }
             let log = try DeviceSessions.bootLog(device.identifier)
             var arguments = ["-avd", avd, "-port", port, "-no-window", "-no-audio", "-gpu", "host",
-                             "-read-only", "-no-snapshot-save"]
+                             "-no-snapshot-save"]
+            if !preparing || !cold { arguments.append("-read-only") }
             if (try? RustCore.call(.run(executable: emulator, arguments: ["-help-share-vid"]))) != nil {
                 arguments.append("-share-vid")
             }
-            if workspace != nil, AndroidVideoEndpoint.supports(emulator: emulator) {
+            if workspace != nil, !preparing, AndroidVideoEndpoint.supports(emulator: emulator) {
                 arguments += ["-grpc-use-token", "-grpc", "0"]
             }
             let restore = workspace?.canRestore ?? !fullHD
@@ -1017,10 +1210,21 @@ public extension Devices {
                 var instance = try ManagedDevices.AndroidInstance(pid: pid, avd: avd)
                 instance.fullHD = fullHD
                 instance.sessionID = session
+                instance.preparingSnapshot = preparing ? true : nil
                 try ManagedDevices.saveEmulator(instance, serial: device.identifier)
                 try waitForConsole(instance, log: log)
             } catch {
-                if waitpid(pid, nil, WNOHANG) == 0 { kill(pid, SIGTERM) }
+                if waitpid(pid, nil, WNOHANG) == 0 {
+                    kill(pid, SIGTERM)
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    while ContinuousClock.now < deadline, waitpid(pid, nil, WNOHANG) == 0 {
+                        Thread.sleep(forTimeInterval: 0.1)
+                    }
+                    if waitpid(pid, nil, WNOHANG) == 0 {
+                        kill(pid, SIGKILL)
+                        _ = waitpid(pid, nil, 0)
+                    }
+                }
                 throw error
             }
         }

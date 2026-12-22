@@ -290,7 +290,7 @@ private extension DeviceSession {
         case .failed: return false
         case .submitted:
             return members.contains { member in
-                inventory?.devices.contains { member.matches($0) && $0.isReady } != true
+                inventory?.devices.contains { member.matches($0) && ($0.isReady || $0.state == "Paused") } != true
             }
         }
     }
@@ -307,6 +307,8 @@ private struct DeviceWorkspace: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var preview = Preview.waiting
     @State private var androidDisplay: AndroidPreview?
+    @State private var androidVisible = false
+    @State private var androidUse: AndroidUse?
     @State private var text = ""
     @State private var showsTextEntry = false
     @FocusState private var textEntryFocused: Bool
@@ -319,6 +321,10 @@ private struct DeviceWorkspace: View {
     @State private var diagnostics: InputDiagnostics?
     @State private var showsDiagnostics = false
 
+    private var previewReady: Bool {
+        device.isReady && (device.platform == .simulator || (androidVisible && androidUse != nil))
+    }
+
     private var recording: WorkspaceRecordings.State? { recordings.active[device.id] }
     private var isRecording: Bool { recording?.canStop == true }
     private var recordingTitle: String { recording?.title ?? "録画を開始" }
@@ -328,12 +334,18 @@ private struct DeviceWorkspace: View {
         screen
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(previewBackground)
-            .task(id: device.isReady) { await watchAndroidDisplay() }
-            .task(id: PreviewTarget(ready: device.isReady, androidDisplay: androidDisplay)) {
+            .background {
+                if device.platform == .android {
+                    AndroidWindowVisibility { androidVisible = $0 }
+                }
+            }
+            .task(id: androidVisible ? device : nil) { await holdVisibleAndroid() }
+            .task(id: previewReady) { await watchAndroidDisplay() }
+            .task(id: PreviewTarget(ready: previewReady, androidDisplay: androidDisplay)) {
                 await updatePreview()
             }
-            .task(id: PreviewTarget(ready: device.isReady && !isE2ELocked, androidDisplay: androidDisplay)) {
-                guard device.isReady, !isE2ELocked, device.platform == .simulator || androidDisplay != nil else { return }
+            .task(id: PreviewTarget(ready: previewReady && !isE2ELocked, androidDisplay: androidDisplay)) {
+                guard previewReady, !isE2ELocked, device.platform == .simulator || androidDisplay != nil else { return }
                 let input = PreviewInput()
                 previewInput = input
                 defer {
@@ -616,8 +628,30 @@ private struct DeviceWorkspace: View {
         }
     }
 
+    private func holdVisibleAndroid() async {
+        guard androidVisible, device.platform == .android else { return }
+        do {
+            let use = try await Task.detached {
+                try Devices.beginAndroidUse(device, sessionID: sessionID)
+            }.value
+            guard !Task.isCancelled else { return }
+            androidUse = use
+            defer {
+                if androidUse === use {
+                    androidUse = nil
+                    androidDisplay = nil
+                }
+            }
+            if !device.isReady { await refresh() }
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+        } catch {
+            if !Task.isCancelled { present(error.localizedDescription) }
+        }
+    }
+
     private func watchAndroidDisplay() async {
-        guard device.platform == .android, device.isReady, let adb = Devices.androidExecutable else { return }
+        guard device.platform == .android, previewReady, let use = androidUse, let adb = Devices.androidExecutable else { return }
+        defer { withExtendedLifetime(use) {} }
         let target = device
         while !Task.isCancelled {
             let current = await Task.detached { () -> AndroidPreview? in
@@ -633,7 +667,9 @@ private struct DeviceWorkspace: View {
 
     private func updatePreview() async {
         preview = .waiting
-        guard device.isReady else { return }
+        guard previewReady else { return }
+        let use = androidUse
+        defer { withExtendedLifetime(use) {} }
         let target = device
 
         if device.platform == .simulator && MTLCreateSystemDefaultDevice() != nil {
@@ -778,6 +814,8 @@ private struct DeviceWorkspace: View {
             do {
                 let didRun = try await Task.detached {
                     guard let lease = try DeviceSessions.acquireManualInput(sessionID) else { return false }
+                    let use = try Devices.beginAndroidUse(device, sessionID: sessionID)
+                    defer { withExtendedLifetime(use) {} }
                     try withExtendedLifetime(lease, operation)
                     return true
                 }.value
@@ -855,10 +893,59 @@ private extension Device {
         if isReady { return platform == .simulator ? "起動済み" : "接続済み" }
         switch state {
         case "Shutdown": return "停止中"
+        case "Paused": return "一時停止中"
         case "Booting": return "起動中"
         case "unauthorized": return "USB デバッグの許可待ち"
         case "offline", "disconnected", "unavailable": return "未接続"
         default: return state
+        }
+    }
+}
+
+private struct AndroidWindowVisibility: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Observer {
+        let view = Observer()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ view: Observer, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class Observer: NSView {
+        var onChange: ((Bool) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            if let window {
+                for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
+                             NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
+                    center.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: window)
+                }
+                for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+                    center.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: NSApp)
+                }
+            }
+            DispatchQueue.main.async { [weak self] in self?.publish() }
+        }
+
+        @objc private func visibilityChanged(_ notification: Notification) {
+            if notification.name == NSWindow.willCloseNotification {
+                onChange?(false)
+            } else {
+                publish()
+            }
+        }
+
+        private func publish() {
+            onChange?(window.map {
+                $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible) && !NSApp.isHidden
+            } ?? false)
         }
     }
 }

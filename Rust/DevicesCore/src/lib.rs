@@ -23,6 +23,10 @@ enum Request {
         executable: String,
         arguments: Vec<String>,
     },
+    SaveAndroidSnapshot {
+        executable: String,
+        arguments: Vec<String>,
+    },
     Prelaunch {
         identifier: String,
         #[serde(rename = "bundleID")]
@@ -470,6 +474,11 @@ fn dispatch(request: &[u8]) -> Result<Vec<u8>> {
             command(&executable, &arguments),
             "Input probe",
             Duration::from_secs(5),
+        ),
+        Request::SaveAndroidSnapshot { executable, arguments } => deadline::run_with_timeout(
+            command(&executable, &arguments),
+            "Android snapshot save",
+            Duration::from_secs(60),
         ),
         Request::Prelaunch {
             identifier,
