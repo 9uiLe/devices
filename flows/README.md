@@ -1,6 +1,6 @@
 # 同期フローと録画
 
-[実行例](../README.md#同じステップを両-os-で実行してキャンバスを録画する) は、検証用アプリ `local.devices.flowlab` をセッションの端末にインストールします。iOS は Xcode とシミュレータ、Android は JDK と `ANDROID_HOME` 以下の platform-tools、build-tools 37.0.0、android-32 を使用します。別の SDK を使う場合は `BUILD_TOOLS_VERSION` と `ANDROID_API` を指定します。署名の異なる同名アプリがある場合は上書きできません。
+[実行例](../docs/e2e.md#同じステップを両-os-で実行してキャンバスを録画する) は、検証用アプリ `local.devices.flowlab` をセッションの端末にインストールします。iOS は Xcode とシミュレータ、Android は JDK と `ANDROID_HOME` 以下の platform-tools、build-tools 37.0.0、android-32 を使用します。別の SDK を使う場合は `BUILD_TOOLS_VERSION` と `ANDROID_API` を指定します。署名の異なる同名アプリがある場合は上書きできません。
 
 ## 初回の準備
 

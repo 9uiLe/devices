@@ -1,6 +1,6 @@
 # Devices の E2E 運用
 
-[README の手順](../README.md#端末操作の-e2e-を実行する) で検証対象を選んでください。CLI の結果だけでなく、外観やホーム操作の結果を端末側でも照合します。画面の入力と保存の検証は [デスクトップ E2E](../e2e/desktop-app.e2e.ts) を実行してください。Android 録画中の再接続も検証する場合は `DEVICES_E2E_RECORDING_RECONNECT=1` を指定します。
+[E2E の手順](e2e.md#端末操作の-e2e-を実行する) で検証対象を選んでください。CLI の結果だけでなく、外観やホーム操作の結果を端末側でも照合します。画面の入力と保存の検証は [デスクトップ E2E](../e2e/desktop-app.e2e.ts) を実行してください。Android 録画中の再接続も検証する場合は `DEVICES_E2E_RECORDING_RECONNECT=1` を指定します。
 
 ## 実行環境
 
