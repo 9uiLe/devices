@@ -47,6 +47,17 @@ Android エミュレータに APK を入れるには `"$cli" install android:emu
 
 Rust と描画の境界は [端末グループの構成](architecture.md) を参照してください。
 
+### Android の起動準備と再開
+
+```sh
+"$cli" avds prepare <template> [--full-hd]
+"$cli" avds status <template> --json
+"$cli" resume <android>
+"$cli" session auto-pause <session-id> <on|off>
+```
+
+`<template>` や `<android>` は実際の名前や端末 ID に置き換え、角括弧は入力しません。[スナップショットの準備](sessions.md#android-のセッション専用スナップショット)と[自動一時停止](sessions.md#android-の自動一時停止)を確認してください。
+
 ### iOS の起動時間とメモリを調べる
 
 `target` に管理対象の `simulator:<UDID>` を指定します。
